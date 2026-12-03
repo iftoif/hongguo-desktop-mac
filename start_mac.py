@@ -19,6 +19,7 @@ import os
 import secrets
 import socket
 import subprocess
+import signal
 import sys
 import time
 import urllib.request
@@ -182,6 +183,15 @@ def start_core(port, explicit_path=None):
     sys.exit(1)
 
 
+def _log_fh(path):
+    """子进程日志落盘(不存在就创建); 返回可写文件句柄, 失败返回 DEVNULL。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return open(path, "ab")
+    except OSError:
+        return subprocess.DEVNULL
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
@@ -194,12 +204,17 @@ def main():
 
     DATA.mkdir(exist_ok=True)
     signer = core = None
+    # 端口被占(上一次没退干净/开了两份)就别往下走: 否则先拉起核心、开浏览器, 最后才在 bind 时报错
+    if port_in_use(args.port):
+        print(f"[start] 端口 {args.port} 已被占用(是否已经开了一份? 或上一份没退干净); 本进程退出。")
+        sys.exit(2)
 
     if args.engine == "go":
         core, reused = start_core(args.core_port, args.core_path)
         os.environ["HONGGUO_ENGINE"] = "go"
         os.environ["HONGGUO_CORE_URL"] = f"http://127.0.0.1:{args.core_port}"
-        os.environ["HONGGUO_PUBLIC_BASE"] = f"http://127.0.0.1:{args.port}"
+        # /play 里"复制直链"的基地址: 本机默认 127.0.0.1:端口; 服务器部署由 systemd 环境变量覆盖(前端也会按页面 origin 纠正)
+        os.environ.setdefault("HONGGUO_PUBLIC_BASE", f"http://127.0.0.1:{args.port}")
         print(f"[start] 引擎 = Go 核心({'复用已有进程' if reused else '本次拉起'})")
     else:
         os.environ["HONGGUO_ENGINE"] = "unidbg"
@@ -256,7 +271,7 @@ def main():
             [java, "-Djava.net.preferIPv4Stack=true", "--add-opens", "java.base/java.lang=ALL-UNNAMED",
              "-Xmx512m", "-cp", str(jar), "com.hongguo.sign.FqTrace", "serve", "0"],
             cwd=str(sign_dir), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            stdout=_log_fh(DATA / "signer.log"), stderr=subprocess.STDOUT)   # 不要 PIPE: 没人读, JVM 写满 64KB 就会卡死
         print(f"[start] signer pid={signer.pid}, 等端口…")
         signer_port = wait_port_by_pid(signer.pid, timeout=90)
         if not signer_port:
@@ -267,6 +282,16 @@ def main():
         print(f"[start] signer ok @ http://127.0.0.1:{signer_port}")
 
     # 4) 起后端(uvicorn)
+    # 子进程(core/signer)已经起了: 现在就接管 SIGTERM, 保证 uvicorn 装它的处理器之前收到信号也不会留下孤儿进程
+    def _early_term(signum, frame):
+        for p in (signer, core):
+            if p is not None and p.poll() is None:
+                p.terminate()
+        sys.exit(0)
+    try:
+        signal.signal(signal.SIGTERM, _early_term)
+    except (ValueError, OSError):
+        pass
     sys.path.insert(0, str(BACKEND))
     os.chdir(BACKEND)
     import uvicorn

@@ -20,7 +20,7 @@ func httpOk(_ url: String, timeout: Double = 2) -> Bool {
     let sem = DispatchSemaphore(value: 0)
     var ok = false
     var req = URLRequest(url: u); req.timeoutInterval = timeout
-    let t = URLSession.shared.dataTask(with: req) { _, resp, _ in ok = (resp as? HTTPURLResponse)?.statusCode ?? 0 < 500; sem.signal() }
+    let t = URLSession.shared.dataTask(with: req) { _, resp, _ in if let c = (resp as? HTTPURLResponse)?.statusCode { ok = (100..<500).contains(c) }; sem.signal() }   // resp==nil(连不上)必须算失败
     t.resume(); _ = sem.wait(timeout: .now() + timeout + 1); return ok
 }
 
@@ -36,13 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let storedAddress = defaults.string(forKey: "serverURL")
         let normalizedAddress = storedAddress.flatMap { normalizeServerAddress($0) }
         serverURL = normalizedAddress
-        if let s = serverURL, let u = URL(string: s), var comps = URLComponents(url: u, resolvingAgainstBaseURL: false),
-           let user = comps.user, !user.isEmpty {
-            creds = URLCredential(user: user, password: comps.password ?? "", persistence: .forSession)
-            comps.user = nil; comps.password = nil
+        if let s = serverURL, let u = URL(string: s), var comps = URLComponents(url: u, resolvingAgainstBaseURL: false) {
+            // 只要解析出用户名就当凭据用; 无论有没有, 存给 web.url 的地址一律去掉 userinfo/fragment
+            if let user = comps.user, !user.isEmpty { creds = URLCredential(user: user, password: comps.password ?? "", persistence: .forSession) }
+            comps.user = nil; comps.password = nil; comps.fragment = nil
             serverURL = comps.string
         }
-        NSLog("[hg] launch serverURL=%@ haveCreds=%d", serverURL ?? "(local)", creds == nil ? 0 : 1)
+        NSLog("[hg] launch serverURL=%@ haveCreds=%d", serverURL ?? "(local)", creds == nil ? 0 : 1)   // serverURL 已不含凭据
         // 自愈: 存的地址格式不规范(多了空格/少了 scheme)时, 把规范化后的(仍含凭据)写回去
         if let raw = storedAddress, raw != (normalizedAddress ?? "") {
             defaults.set(normalizedAddress ?? "", forKey: "serverURL")
@@ -56,9 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             guard let self = self, let w = n.object as? NSWindow else { return }
             let name = w.className
             guard name.contains("FullScreen") || name.contains("Fullscreen") else { return }
-            for bt in [NSWindow.ButtonType.zoomButton, .closeButton] {
-                if let b = w.standardWindowButton(bt) { b.target = self; b.action = #selector(self.exitFs(_:)); b.isEnabled = true }
-            }
+            // 只接管绿色缩放按钮; 红色关闭保持系统行为(元素全屏时 WebKit 自己的 _close: 会退出全屏, ⌘F 全屏时关窗口)
+            if let b = w.standardWindowButton(.zoomButton) { b.target = self; b.action = #selector(self.exitFs(_:)); b.isEnabled = true }
         }
 
         let cfg = WKWebViewConfiguration()
@@ -82,10 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        if let s = serverURL {
-            web.load(URLRequest(url: URL(string: s)!.appendingPathComponent("ui")))  // 已去掉 userinfo
+        if serverURL != nil {
+            web.load(URLRequest(url: targetUIURL()!))  // 服务器模式(已去掉 userinfo)
         } else if httpOk("\(localBase)/ui") {
-            web.load(URLRequest(url: URL(string: "\(localBase)/ui")!))
+            web.load(URLRequest(url: URL(string: "\(localBase)/ui")!))  // 本地服务已在跑
         } else {
             web.loadHTMLString("<html><body style='background:#141414;color:#eee;font-family:-apple-system;padding:40px;font-size:16px'>"
                              + "正在启动本地服务(Go 核心 + API)… 首次构建可能需要一两分钟</body></html>", baseURL: nil)
@@ -93,6 +92,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
+    func httpOkAsync(_ s: String, timeout: TimeInterval, _ done: @escaping (Bool) -> Void) {
+        guard let u = URL(string: s) else { done(false); return }
+        var req = URLRequest(url: u); req.timeoutInterval = timeout
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            DispatchQueue.main.async { done((100..<500).contains(code)) }
+        }.resume()
+    }
+    // UI 页面地址: 服务器模式取 serverURL(用户可能粘的是 .../ui 或 .../), 本地模式取 127.0.0.1:8787
+    func targetUIURL() -> URL? {
+        let base: String
+        if let s = serverURL { base = s } else { base = localBase }
+        var b = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for suffix in ["/ui", "/ui/", "/index.html"] {   // 粘贴时带了页面路径: 去掉, 统一拼 /ui
+            if b.hasSuffix(suffix) { b = String(b.dropLast(suffix.count)) }
+        }
+        return URL(string: b.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/ui")
+    }
     // ---- 本地服务栈: ./start.sh 8787 --no-browser(它自己拉起/复用核心) ----
     func startLocalServer() {
         let repo = appDir.deletingLastPathComponent().path  // .app 与 start.sh 同目录时; 否则用默认仓库路径
@@ -100,20 +117,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-lc", "cd '\(home)' && exec ./start.sh 8787 --no-browser"]
-        p.standardOutput = FileHandle(forWritingAtPath: home + "/data/app.log") ?? FileHandle.nullDevice
+        // 日志文件不存在时 FileHandle(forWritingAtPath:) 返回 nil → 日志全丢; 先创建再追加写
+        let logPath = home + "/data/app.log"
+        try? FileManager.default.createDirectory(atPath: home + "/data", withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: logPath) { FileManager.default.createFile(atPath: logPath, contents: nil) }
+        let logFH = FileHandle(forWritingAtPath: logPath); try? logFH?.seekToEnd()
+        p.standardOutput = logFH ?? .nullDevice
         p.standardError = p.standardOutput
         do { try p.run(); server = p } catch {
             web.loadHTMLString("<html><body style='background:#141414;color:#f66;padding:40px'>启动失败: \(error)<br>仓库路径: \(home)</body></html>", baseURL: nil)
             return
         }
         var tries = 0
+        var checking = false
+        // 异步探测: 同步 httpOk 会在主线程上阻塞到 4 秒/次, 整个启动期间界面转彩球
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
+            if checking { return }
             tries += 1
-            if httpOk("\(localBase)/ui", timeout: 3) {
-                t.invalidate(); self.web.load(URLRequest(url: URL(string: "\(localBase)/ui")!))
-            } else if tries > 240 || !p.isRunning {
+            if tries > 240 || !p.isRunning {
                 t.invalidate(); self.web.loadHTMLString("<html><body style='background:#141414;color:#f66;padding:40px'>本地服务未能启动, 看 \(home)/data/app.log 与 data/core.log</body></html>", baseURL: nil)
+                return
+            }
+            checking = true
+            self.httpOkAsync(localBase + "/ui", timeout: 3) { [weak self] ok in
+                guard let self = self else { return }
+                checking = false
+                if ok { t.invalidate(); self.web.load(URLRequest(url: self.targetUIURL()!)) }
             }
         }
     }
@@ -149,11 +179,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // 只对我们自己的服务器(127.0.0.1 / 配置的 serverURL 主机)弹框; 封面 CDN(douyinpic/byteimg 等)的 401 一律取消,
     // 否则每张封面弹一个"服务器需要登录", 叠成一摞。
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let host = challenge.protectionSpace.host.lowercased()
-        let remote = (serverURL.flatMap { URL(string: $0)?.host } ?? "").lowercased()
-        let ours = host == "127.0.0.1" || host == "localhost" || host == "::1" || (remote != "" && host == remote)
-        NSLog("[hg] auth challenge host=%@ prevFail=%d haveCreds=%d", challenge.protectionSpace.host, challenge.previousFailureCount, creds == nil ? 0 : 1)
-        guard ours else { completionHandler(.cancelAuthenticationChallenge, nil); return }
+        // 只有 HTTP Basic 才是我们的事; TLS 服务器信任等其它挑战交给系统(以前一律 cancel, 会让 https 封面/头像握手失败)
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodHTTPBasic else { completionHandler(.performDefaultHandling, nil); return }
+        let space = challenge.protectionSpace
+        let host = space.host.lowercased(), port = space.port
+        let remoteURL = serverURL.flatMap { URL(string: $0) }
+        let remote = (remoteURL?.host ?? "").lowercased()
+        let local = URL(string: localBase)!
+        let ours = (host == "127.0.0.1" || host == "localhost" || host == "::1") ? port == local.port
+                 : (remote != "" && host == remote && port == (remoteURL?.port ?? (remoteURL?.scheme == "https" ? 443 : 80)))   // 凭据只发给配置的那台服务器那个端口
+        NSLog("[hg] auth challenge host=%@:%d prevFail=%d haveCreds=%d", space.host, port, challenge.previousFailureCount, creds == nil ? 0 : 1)
+        guard ours else { completionHandler(.performDefaultHandling, nil); return }
         if challenge.previousFailureCount > 0 { creds = nil }
         if challenge.previousFailureCount >= 3 { completionHandler(.cancelAuthenticationChallenge, nil); return }  // 连错 3 次不再弹
         if let c = creds { completionHandler(.useCredential, c); return }
@@ -169,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         passField = NSSecureTextField(frame: NSRect(x: 60, y: 2, width: 180, height: 22))
         let l1 = NSTextField(labelWithString: "用户名"); l1.frame = NSRect(x: 0, y: 33, width: 55, height: 16)
         let l2 = NSTextField(labelWithString: "密码"); l2.frame = NSRect(x: 0, y: 5, width: 55, height: 16)
-        [userField, passField, l1, l2].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; v.addSubview($0) }
+        [userField, passField, l1, l2].forEach { v.addSubview($0) }   // 用 frame 布局, 不要关 autoresizing(没加约束会被压扁)
         v.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true; v.heightAnchor.constraint(equalToConstant: 60).isActive = true
         return v
     }
@@ -185,8 +221,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         var name = suggestedFilename.isEmpty ? "hongguo.mp4" : suggestedFilename
         if (name as NSString).pathExtension.isEmpty { name += ".mp4" }
-        let dest = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        var dest = dir.appendingPathComponent(name); let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        var i = 1
+        while FileManager.default.fileExists(atPath: dest.path) { dest = dir.appendingPathComponent("\(base) (\(i)).\(ext)"); i += 1 }   // WKDownload 不覆盖同名文件(第二次「另存为」会静默失败)
         completionHandler(dest)
+    }
+    func download(_ download: WKDownload, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        // 下载请求也会遇到 Basic Auth: 用同一套处理
+        webView(web, didReceive: challenge, completionHandler: completionHandler)
+    }
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        NSLog("[hg] download failed: %@", String(describing: error))
+        let a = NSAlert(); a.messageText = "下载失败"; a.informativeText = String(describing: error); a.addButton(withTitle: "好"); a.runModal()
     }
     func download(_ download: WKDownload, didFinishDownloadingTo location: URL) {
         // 下载完成: 在 Finder 里定位文件(替代已弃用的 NSUserNotification)
@@ -196,6 +243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var failCount = 0
     var keepAwake: NSObjectProtocol?   // beginActivity 的令牌必须持有, 否则 ARC 立刻释放 = 活动 assertion 立刻结束
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let ns = error as NSError
+        // 外链在本 App 里被 decidePolicy 取消(我们在 Finder/浏览器打开)会回调 -999: 不是故障, 不能累计
+        if ns.code == NSURLErrorCancelled || (ns.domain == "WebKitErrorDomain" && ns.code == 102) { return }
         NSLog("[hg] fail provisional url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
         failCount += 1
         if let s = serverURL, failCount >= 3 {   // 服务器模式连不上: 别无限重载, 给出原因和改地址入口
@@ -203,7 +253,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         // 本地服务刚重启时页面会短暂连不上: 1 秒后自动重载一次
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in if let s = self, s.web.url == nil { s.web.reload() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            // 首次就没加载出来时 web.url 还是 nil, reload() 是空操作 → 必须重新 load 目标地址
+            if let s = self, (s.web.url == nil || s.web.url?.scheme == "about"), let t = s.targetUIURL() { s.web.load(URLRequest(url: t)) }
+            else if let s = self, s.web.url != nil { s.web.reload() }
+        }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failCount = 0
@@ -240,9 +294,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         editItem.submenu = editMenu; main.addItem(editItem)
         NSApp.mainMenu = main
     }
-    @objc func reload() { web.reload() }
-    @objc func exitFs(_ sender: Any?) {   // 系统绿色/红色按钮 → 退出容器全屏
-        web.evaluateJavaScript("(()=>{try{const f=document.fullscreenElement||document.webkitFullscreenElement; if(!f) return; const r=(document.exitFullscreen||document.webkitExitFullscreen).call(document); r&&r.catch&&r.catch(()=>{});}catch(e){}})()", completionHandler: nil)
+    @objc func reload() {
+        // 停在错误页/空白页时 reload 会重载 about:blank → 改为重新 load 目标地址
+        if web.url == nil || web.url?.scheme == "about", let t = targetUIURL() { web.load(URLRequest(url: t)); return }
+        web.reload()
+    }
+    @objc func exitFs(_ sender: Any?) {   // 系统绿色缩放按钮 → 退出全屏(容器全屏 / ⌘F 窗口全屏 都认)
+        web.evaluateJavaScript("(()=>{try{const f=document.fullscreenElement||document.webkitFullscreenElement; if(!f) return 'none'; const r=(document.exitFullscreen||document.webkitExitFullscreen).call(document); r&&r.catch&&r.catch(()=>{}); return 'exiting';}catch(e){return 'err'}})()") { [weak self] r, _ in
+            if (r as? String) != "exiting", let w = self?.web.window, w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) }   // ⌘F 的窗口全屏: 绿色按钮退全屏
+        }
+    }
+    // JS 的 alert/confirm: 设了 uiDelegate 却不实现这两个, WebKit 会把 alert 吞掉、confirm 一律当 false
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) {
+        let a = NSAlert(); a.messageText = "提示"; a.informativeText = message; a.addButton(withTitle: "好"); a.runModal()
+    }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = NSAlert(); a.messageText = "确认"; a.informativeText = message; a.addButton(withTitle: "确定"); a.addButton(withTitle: "取消")
+        completionHandler(a.runModal() == .alertFirstButtonReturn)
     }
     @objc func toggleNativeFS() {
         let on = !UserDefaults.standard.bool(forKey: "nativeFS")

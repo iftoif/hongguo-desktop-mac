@@ -99,7 +99,9 @@ def _ensure_decrypted(vid, quality="best"):
         if not t or not t["url"]:
             raise HTTPException(404, "无直链/video_model")
         if not t["encrypt"]:
-            H.download_file(t["url"], out)
+            _part = out + ".part"                 # 先写临时名再原子改名: 并发请求不会把半截文件当成完整缓存
+            H.download_file(t["url"], _part)
+            os.replace(_part, out)
             return out
         ct = out + ".enc"
         H.download_file(t["url"], ct)
@@ -130,13 +132,20 @@ except Exception:
     _IMG_OK = False
 # 本地维护: 有界封面缓存。原先是无上限 dict，长跑只增不减。
 _img_cache = {}; _HQ_IMG_CACHE_MAX = 512
+_HQ_IMG_MAX_BYTES = 20 * 1024 * 1024        # 单张图片抓取上限
+_HQ_IMG_CACHE_MAX_BYTES = 128 * 1024 * 1024 # 封面缓存总字节上限(原先只限条数, 每条可很大)
+_img_cache_bytes = 0
+_SAFE_IMG_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
 
 
 def _hq_img_cache_put(url, data):
-    """写入封面缓存；超出上限就丢弃最旧的条目。"""
+    """写入封面缓存；超出条数/总字节上限就丢弃最旧的条目。"""
+    global _img_cache_bytes
     _img_cache[url] = data
-    while len(_img_cache) > _HQ_IMG_CACHE_MAX:
-        _img_cache.pop(next(iter(_img_cache)), None)
+    _img_cache_bytes += len(data)
+    while len(_img_cache) > _HQ_IMG_CACHE_MAX or _img_cache_bytes > _HQ_IMG_CACHE_MAX_BYTES:
+        k = next(iter(_img_cache))
+        _img_cache_bytes -= len(_img_cache.pop(k))
 _IMG_HOSTS = ("fqnovelpic.com", "byteimg.com", "qznovelvod.com", "douyinpic.com", "pstatp.com")
 
 # ---- 鉴权(强制) + 限流 + 密钥管理 ----
@@ -149,7 +158,7 @@ if not ADMIN_TOKEN:
     import secrets as _sec
     ADMIN_TOKEN = _sec.token_hex(32)
     print("[server] 使用进程内临时管理口令；口令不输出、不持久化。")
-RATE_PER_MIN = int(os.environ.get("RATE_PER_MIN", "120"))
+RATE_PER_MIN = int(os.environ.get("RATE_PER_MIN", "600"))   # 与服务器一致: 一集播放含多次 Range 请求, 120/分钟会误伤本地单人使用
 _rl = {}
 _rl_lock = threading.Lock()
 
@@ -172,16 +181,24 @@ def _hq_is_loopback(request: Request) -> bool:
 
 
 def _check_admin(request: Request) -> bool:
+    import hmac
     tok = request.headers.get("x-admin-token") or request.query_params.get("admin_token") or ""
-    return bool(tok) and tok == ADMIN_TOKEN
+    return bool(tok) and hmac.compare_digest(tok.encode(), ADMIN_TOKEN.encode())
 
 
 @app.middleware("http")
 async def auth_mw(request: Request, call_next):
     path = request.url.path
     if path == "/stats" or path.startswith(_ADMIN_PREFIX):
-        # 管理/统计: 由各自处理器用 ADMIN_TOKEN 校验
-        pass
+        # 管理/统计: 由各自处理器用 ADMIN_TOKEN 校验; 这里只做限流(原先完全不限, 可无限次猜口令)
+        _now = time.time()
+        with _rl_lock:
+            _bucket = _rl.setdefault(("hq_admin", path), [])
+            while _bucket and _bucket[0] < _now - 60:
+                _bucket.pop(0)
+            if len(_bucket) >= 60:
+                return JSONResponse({"detail": "超过限流 60/分钟"}, status_code=429)
+            _bucket.append(_now)
     elif path in _EXEMPT:
         # 本地维护: 免鉴权路径也要限流。
         # /img 必须免鉴权（<img> 标签带不了请求头），但之前连限流
@@ -195,6 +212,18 @@ async def auth_mw(request: Request, call_next):
                 return JSONResponse({"detail": "超过限流 120/分钟"}, status_code=429)
             _bucket.append(_now)
     else:
+        # 跨站防护: 带 Origin 且 Origin 的主机≠请求主机(127.0.0.1:8787 / 经 OpenResty 的 host:8788)的, 一律拒绝。
+        # 否则 Safari 里任何网页都能用 <img src="http://127.0.0.1:8787/desktop/account/send_code?..."> 打本机接口。
+        _origin = request.headers.get("origin")
+        if _origin:
+            try:
+                from urllib.parse import urlparse as _up
+                _oh = _up(_origin).netloc.lower()
+                _hh = (request.headers.get("host") or "").lower()
+                if _oh and _hh and _oh != _hh:
+                    return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+            except Exception:
+                pass
         key = request.headers.get("x-api-key") or request.query_params.get("api_key") or ""
         # macOS 分支: 本机回环客户端免 key(见 _hq_is_loopback 注释), 仍走限流
         if not key and _hq_is_loopback(request):
@@ -231,7 +260,8 @@ def parse_range(ep, total):
         return list(range(1, total + 1))
     m = re.match(r"(\d+)-(\d+)$", ep)
     if m:
-        return list(range(int(m.group(1)), int(m.group(2)) + 1))
+        a, b = max(1, int(m.group(1))), min(int(m.group(2)), total)   # 上限夹到 total: 否则 "1-99999999" 会建出巨型列表
+        return list(range(a, b + 1)) if a <= b else []
     if ep.isdigit():
         return [int(ep)]
     return []
@@ -306,9 +336,20 @@ def _hq_img_fetch(url, hosts, max_hops=3):
         u = urlparse(current)
         if u.scheme not in ("http", "https") or not _hq_host_allowed(u.hostname, hosts):
             raise HTTPException(400, "图片域名不允许")
-        r = requests.get(current, timeout=30, verify=True, allow_redirects=False,
+        r = requests.get(current, timeout=30, verify=True, allow_redirects=False, stream=True,
                          headers={"User-Agent": "Mozilla/5.0"})
         if r.status_code not in (301, 302, 303, 307, 308):
+            # 限体积: 封面都是几十 KB; 上游若返回超大响应就中止, 不把内存吃光
+            buf = bytearray()
+            try:
+                for chunk in r.iter_content(64 * 1024):
+                    buf.extend(chunk)
+                    if len(buf) > _HQ_IMG_MAX_BYTES:
+                        r.close()
+                        raise HTTPException(413, "图片过大")
+            finally:
+                r.close()
+            r._content = bytes(buf)
             return r
         loc = r.headers.get("location") or ""
         if not loc:
@@ -330,21 +371,28 @@ def api_img(url: str):
             raise HTTPException(400, "图片域名不允许")
         cached = _img_cache.get(raw)
         if cached is not None:
-            return Response(cached, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+            return Response(cached, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"})
         r = _hq_img_fetch(raw, _IMG_HOSTS)
         r.raise_for_status()
-        content_type = (r.headers.get("content-type") or "").lower()
+        content_type = (r.headers.get("content-type") or "").lower().split(";")[0].strip()
         data = r.content
-        if _IMG_OK and ("heic" in content_type or u.path.lower().endswith(".heic")):
-            img = Image.open(io.BytesIO(data))
-            if img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
+        _hdr = {"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"}
+        if content_type not in _SAFE_IMG_TYPES:
+            # 上游给的类型不是普通位图(svg/html 等): 不能原样回(直接打开该 URL 会在本源执行脚本); 能转就转 JPEG, 不能就拒绝
+            if not _IMG_OK:
+                raise HTTPException(415, "图片格式不支持")
+            try:
+                img = Image.open(io.BytesIO(data))
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+            except Exception:
+                raise HTTPException(415, "图片格式不支持")
             out = io.BytesIO()
             img.save(out, format="JPEG", quality=88, optimize=True)
             data = out.getvalue()
             _hq_img_cache_put(raw, data)
-            return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
-        return Response(data, media_type=content_type or "image/jpeg", headers={"Cache-Control": "max-age=86400"})
+            return Response(data, media_type="image/jpeg", headers=_hdr)
+        return Response(data, media_type=content_type, headers=_hdr)
     except HTTPException:
         raise
     except Exception as e:
@@ -396,6 +444,8 @@ _search_pager = SearchPager(lambda params: H.api("GET", "/reading/bookapi/search
 
 @app.get("/search/page")
 def api_search_page(q: str = Query(..., min_length=1, max_length=80), cursor: str = Query(None, max_length=128)):
+    if getattr(H, "ENGINE", "") == "go":
+        raise HTTPException(404, "当前引擎不支持游标搜索页(请用 /search?q=)")
     try:
         return _search_pager.page(q, cursor)
     except Exception as error:
@@ -544,16 +594,24 @@ def api_browse(genre: str = "ai_series", theme: str = None, setting: str = None,
     def _csv(v):
         return [x.strip() for x in v.split(",") if x.strip()] if v else None
     try:
+        # 本地维护: engine_go.browse 的参数名是 limit=(之前传 max_items= → 每次都 500)
         items = H.browse(genre, theme=_csv(theme), setting=_csv(setting), background=_csv(background),
-                         sort=sort, gender=gender, days=days, status=status, max_items=limit)
+                         sort=sort, gender=gender, days=days, status=status,
+                         limit=max(1, min(int(limit or 60), 200)))
         for it in items:                                  # 补服务端可播/取集链接(剧级→播第1集)
             sid = it["series_id"]
             vid = it.get("vid")
             # 有 vid(7.2.5.32 列表项自带)→ 直接 /stream?vid= 省服务端一次 get_episodes
             it["stream_url"] = f"/stream?vid={vid}" if vid else f"/stream?series_id={sid}&ep=1"
             it["episodes_url"] = f"/episodes?series_id={sid}"     # 列全集(拿各集再 /stream?...&ep=N)
-        return {"genre": genre, "name": H.GENRE_NAMES.get(genre), "count": len(items),
-                "note": "stream_url=播第1集; 其它集用 episodes_url 取集号后 /stream?series_id=&ep=N", "items": items}
+        note = "stream_url=播第1集; 其它集用 episodes_url 取集号后 /stream?series_id=&ep=N"
+        if getattr(H, "ENGINE", "") == "go":
+            note += "; 注意: Go 引擎下 theme/setting/background/sort/gender/days/status 过滤暂未生效(按时间倒序返回)"
+        return {"genre": genre, "name": H.GENRE_NAMES.get(genre), "count": len(items), "note": note, "items": items}
+    except HTTPException:
+        raise
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"browse失败(go引擎): {e}")
     except Exception as e:
         raise HTTPException(500, f"browse失败: {e}")
 
@@ -645,6 +703,12 @@ def api_download(series_id: str, ep: str = "all", ep_covers: bool = False):
     try:
         tid = H.manager().submit(series_id, ep, ep_covers)
         return {"task_id": tid, "status_url": f"/download/status?task_id={tid}"}
+    except HTTPException:
+        raise
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(400 if "Invalid" in str(e) else 502, f"download失败: {e}")
+    except ValueError as e:
+        raise HTTPException(400, f"download失败: {e}")
     except Exception as e:
         raise HTTPException(500, f"download失败: {e}")
 
@@ -771,10 +835,6 @@ if os.environ.get("HONGGUO_SESSION_API_KEY") and os.environ.get("HONGGUO_HLS_WOR
                        expose_headers=["content-range", "accept-ranges"])
 
 
-if __name__ == "__main__":
-    import uvicorn
-    # 默认只绑本机(脱机直连由同机 xinge 走 127.0.0.1 调); 需对外可设 BIND_HOST=0.0.0.0
-    uvicorn.run(app, host=os.environ.get("BIND_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))
 
 
 
@@ -988,3 +1048,9 @@ try:
     _hq_account_api.register_update_download(app)
 except Exception as _hq_account_error:  # 账号同步不可用时不影响播放
     print("[server] 账号同步未启用:", type(_hq_account_error).__name__, _hq_account_error)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    # 默认只绑本机(脱机直连由同机 xinge 走 127.0.0.1 调); 需对外可设 BIND_HOST=0.0.0.0
+    uvicorn.run(app, host=os.environ.get("BIND_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))

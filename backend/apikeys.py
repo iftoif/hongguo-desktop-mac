@@ -30,14 +30,28 @@ class KeyStore:
             self.data = json.load(open(self.path, encoding="utf-8"))
             if "keys" not in self.data:
                 self.data = {"keys": []}
+            return
+        except FileNotFoundError:
+            self.data = {"keys": []}
+            return
         except Exception:
+            # 文件损坏时不要静默清空(会把已发的密钥全弄丢): 把坏文件挪到一边, 再从空库启动
+            try:
+                os.replace(self.path, self.path + ".corrupt-" + time.strftime("%Y%m%d%H%M%S"))
+            except OSError:
+                pass
             self.data = {"keys": []}
 
     def _save(self):
         if self.ephemeral:
             return
         tmp = self.path + ".tmp"
-        json.dump(self.data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp, 0o600)                  # 密钥文件只给本用户读
+        except OSError:
+            pass
         os.replace(tmp, self.path)
 
     @staticmethod

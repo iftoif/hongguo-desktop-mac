@@ -25,13 +25,14 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST")
 run(){ if [ $DOIT = 1 ]; then "$@"; else echo "[dry-run] $*"; fi; }
 
 echo "== 0. 本机: linux/amd64 核心 =="
-if [ ! -x "$HERE/bin/hongguotv-core-linux-amd64" ]; then
+# 真部署总是重编(旧二进制存在不代表是最新补丁); 演练时缺二进制也不去编译
+if [ $DOIT = 1 ] || [ ! -x "$HERE/bin/hongguotv-core-linux-amd64" ]; then
   run bash "$HERE/scripts/build-core.sh" --linux
 fi
 [ -x "$HERE/bin/hongguotv-core-linux-amd64" ] || { echo "缺少 bin/hongguotv-core-linux-amd64(先跑 scripts/build-core.sh --linux)"; exit 1; }
 
 echo "== 1. 服务器: 目录 =="
-run "${SSH[@]}" "sudo mkdir -p $REMOTE/bin $REMOTE/data && sudo chown -R aaron:aaron $REMOTE"
+RUSER="${HOST%@*}"; run "${SSH[@]}" "sudo mkdir -p $REMOTE/bin $REMOTE/data && sudo chown -R $RUSER:$RUSER $REMOTE"
 
 echo "== 2. 同步代码 + 二进制 =="
 if [ $DOIT = 1 ]; then
@@ -52,7 +53,8 @@ if [ $DOIT = 1 ]; then
     scp -q "$HERE/deploy/$u.service" "$HOST:/tmp/$u.service"
     "${SSH[@]}" "sudo install -m 644 /tmp/$u.service /etc/systemd/system/$u.service && rm -f /tmp/$u.service"
   done
-  "${SSH[@]}" "sudo systemctl daemon-reload && sudo systemctl enable --now hongguo-core && sleep 3 && sudo systemctl enable --now hongguo-web && sleep 6 && systemctl --no-pager --lines=0 status hongguo-core hongguo-web | grep -E '●|Active:'"
+  # enable --now 对已在运行的服务不会重启 → 必须显式 restart, 否则服务器继续跑旧代码/旧二进制
+  "${SSH[@]}" "sudo systemctl daemon-reload && sudo systemctl enable hongguo-core hongguo-web && sudo systemctl restart hongguo-core && sleep 3 && sudo systemctl restart hongguo-web && sleep 6 && systemctl --no-pager --lines=0 status hongguo-core hongguo-web | grep -E '●|Active:'"
 else
   echo "[dry-run] install hongguo-core.service / hongguo-web.service → systemctl enable --now"
 fi

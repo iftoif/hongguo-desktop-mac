@@ -32,6 +32,7 @@ _session.trust_env = False          # 不走系统代理, 核心就在本机回�
 _cache = {}
 _cache_lock = threading.Lock()
 _vid_index = {}                     # vid → series_id(核心 play/info 必须带 series_id)
+_pf_locks = {}                      # play_info 单飞锁: 同一 (vid, 清晰度, 模式) 并发只解析一次
 _vid_index_lock = threading.Lock()
 
 
@@ -39,8 +40,14 @@ def _remember_vid(vid, series_id):
     if vid and series_id:
         with _vid_index_lock:
             if len(_vid_index) > 20000:
-                _vid_index.clear()
+                for k in list(_vid_index)[:5000]:   # 淘汰最旧一批, 不要全清(正在播的剧会丢映射)
+                    _vid_index.pop(k, None)
             _vid_index[str(vid)] = str(series_id)
+
+
+def _series_for_vid(vid):
+    with _vid_index_lock:
+        return _vid_index.get(str(vid), "")
 
 
 class CoreError(RuntimeError):
@@ -275,7 +282,7 @@ def latest(genre="short_play", only_today=True, max_items=120, stop_ids=None, re
     if genre not in GENRES:
         raise ValueError(f"genre必须是 {list(GENRES)}")
     limit = int(max_items or 120)
-    key = ("latest", genre, limit, bool(refresh))
+    key = ("latest", genre, bool(only_today), limit)   # only_today 影响结果, 必须进键; refresh 不进键(否则强制刷新的结果永远读不到)
     hit = _cache_get(key)
     if hit is not None and not refresh:
         return hit
@@ -425,7 +432,7 @@ def play_info(series_id, vid, quality="best", mode=None):
     核心要求 series_id(缺了会 502 PLAYBACK_PREPARE_FAILED); 没传时用 vid→series_id 索引兜底。
     """
     vid = str(vid)
-    sid = str(series_id or "") or _vid_index.get(vid, "")
+    sid = str(series_id or "") or _series_for_vid(vid)
     if not sid:
         raise CoreError("缺少 series_id(且该 vid 未在本次会话中解析过)")
     q = _quality(quality)
@@ -434,12 +441,24 @@ def play_info(series_id, vid, quality="best", mode=None):
     hit = _cache_get(key)
     if hit is not None:
         return hit
+    with _cache_lock:                       # 同一集的并发首播请求(浏览器探测+播放+预加载)只解析一次
+        lk = _pf_locks.setdefault(key, threading.Lock())
+    with lk:
+        hit = _cache_get(key)
+        if hit is not None:
+            return hit
+        return _play_info_fetch(sid, vid, q, mode, key)
+
+
+def _play_info_fetch(sid, vid, q, mode, key):
     params = {"series_id": sid, "vid": vid, "quality": q}
     if mode == "range":
         params["mode"] = "range"
     try:
         data = _get("/api/v1/play/info", params=params, timeout=180)
-    except CoreError:
+    except CoreError as e:
+        if "不可达" in str(e) or "Read timed out" in str(e) or "timeout" in str(e).lower():
+            raise   # 核心连不上/超时: 重试只会把 worker 再占 3 分钟
         # 核心偶发 playback_prepare 失败(设备会话刷新), 重试一次再放弃
         time.sleep(1.5)
         data = _get("/api/v1/play/info", params=params, timeout=180)
@@ -479,7 +498,7 @@ def get_video_urls(vids, force=False, series_id=None):
     out = {}
     for v in vids:
         v = str(v)
-        rsid = sid or _vid_index.get(v, "")
+        rsid = sid or _series_for_vid(v)
         out[v] = {"url": f"{base}/stream?series_id={rsid}&vid={v}&quality=1080P" if rsid else f"{base}/stream?vid={v}&quality=1080P",
                   "backup": None, "size": 0,
                   "definition": "1080P", "shape": "", "url_is_http": True,
@@ -528,6 +547,13 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
     from urllib.parse import quote
 
     headers = {k: v for k, v in (request_headers or {}).items()}
+    # 不合法/多段 Range(bytes=abc、bytes=10-5、bytes=0-1,3-4): 按 RFC 7233 忽略, 回整段 200
+    # (核心对这类会回 416 且带 Content-Length 却无正文, 客户端会报 IncompleteRead)
+    _rk = next((k for k in headers if k.lower() == "range"), None)
+    if _rk is not None:
+        m = re.fullmatch(r"\s*bytes\s*=\s*(\d*)-(\d*)\s*", str(headers[_rk] or ""))
+        if not m or (not m.group(1) and not m.group(2)) or (m.group(1) and m.group(2) and int(m.group(1)) > int(m.group(2))):
+            headers.pop(_rk)
     title = None
     if not vid:
         vid, meta, _ = _vid_for(series_id, ep)
@@ -535,14 +561,14 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
     vid = str(vid)
     if not re.fullmatch(r"[0-9]{8,24}", vid):
         raise CoreError("Invalid media id")
-    info = play_info("", vid, quality)
+    info = play_info(series_id, vid, quality)
     r = _open_media(info["path"], headers)
     if r.status_code == 404:
         r.close()
         with _cache_lock:
             for k in [k for k in _cache if isinstance(k, tuple) and k and k[0] == "play" and k[1] == vid]:
                 _cache.pop(k, None)
-        info = play_info("", vid, quality)
+        info = play_info(series_id, vid, quality)
         r = _open_media(info["path"], headers)
     if r.status_code >= 400 and r.status_code != 416:
         body = r.content[:200]
@@ -557,6 +583,8 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
         resp_headers["Content-Disposition"] = f"inline; filename=\"{vid}.mp4\"; filename*=UTF-8''{quote(fname)}"
     if head_only or r.status_code == 416:
         r.close()
+        if not head_only:
+            resp_headers.pop("Content-Length", None)   # 416 不带正文, 不能留 Content-Length
         return Response(status_code=r.status_code, headers=resp_headers)
 
     def body():
@@ -726,14 +754,21 @@ def library_snapshot():
     return _get("/api/v1/library", timeout=30)
 
 
+_owner_cache = {"at": 0.0, "id": None}
+
+
 def library_change(change):
     """写本地库(进度/收藏/点赞)。核心要求 owner_id 与当前库一致(未登录为空串, 登录后为 uid)。"""
     change = dict(change or {})
     if "owner_id" not in change:
-        try:
-            change["owner_id"] = str(library_snapshot().get("owner_id") or "")
-        except CoreError:
-            change["owner_id"] = ""
+        # 每 30 秒一次的进度上报都会走到这里; 不要每次都拉整库快照(几百条)只为拿 owner_id
+        if _owner_cache["id"] is None or time.time() - _owner_cache["at"] > 60:
+            try:
+                _owner_cache["id"] = str(library_snapshot().get("owner_id") or "")
+                _owner_cache["at"] = time.time()
+            except CoreError:
+                _owner_cache["id"] = ""
+        change["owner_id"] = _owner_cache["id"] or ""
     return _post("/api/v1/library", body=change, timeout=30)
 
 
@@ -741,6 +776,8 @@ def library_change(change):
 
 def install(ns):
     """把上面的实现装进 hongguo 模块命名空间(其它模块都是 `import hongguo as H` 后按属性调用)。"""
+    ns["CORE_URL"] = CORE_URL          # /engine 显示核心地址; server.py 的 isinstance(e, H.UpstreamResponseError) 判定
+    ns["UpstreamResponseError"] = UpstreamResponseError
     for name in ("search", "rank", "latest", "filters", "browse", "get_episodes", "get_episodes_batch",
                  "get_video_urls", "get_video_tracks", "video_model_tracks", "download_file", "manager",
                  "RANK_BOARDS", "RANK_NAMES", "GENRES", "GENRE_NAMES", "SIGN_SERVERS", "ENGINE", "CoreError",

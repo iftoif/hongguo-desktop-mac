@@ -79,6 +79,7 @@
 <div id="modal"><div class="box" id="box"></div></div>
 
 <script>
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));   // 所有上游文本进 innerHTML 前必须转义(标题/昵称/评论/错误信息都是不可信的)
 const API = location.origin;
 function key(){ return document.getElementById('key').value.trim(); }
 function q(p){ p = p||{}; if(key()) p.api_key=key(); return '?'+new URLSearchParams(p); }
@@ -125,14 +126,14 @@ function renderAcct(){
   if(view!=='account') return;
   if(acct===null){ sub.innerHTML = '<span style="color:#888">账号状态读取中…</span>'; grid.innerHTML=''; return; }
   if(acct.error){
-    sub.innerHTML = `<span style="color:#c66">账号状态读取失败: ${acct.error}</span> <button onclick="acctRefresh()">重试</button>`;
+    sub.innerHTML = `<span style="color:#c66">账号状态读取失败: ${esc(acct.error)}</span> <button onclick="acctRefresh()">重试</button>`;
     grid.innerHTML = '<div style="color:#888;padding:20px">登录态保存在服务器上, 不会因为重开 App 丢失; 这里只是暂时连不上状态接口。</div>';
     return;
   }
   if(acct.loggedIn){
-    sub.innerHTML = `<span style="color:#9c9">已登录: ${acct.userName||acct.mobile||acct.uid}</span>
+    sub.innerHTML = `<span style="color:#9c9">已登录: ${esc(acct.userName||acct.mobile||acct.uid)}</span>
       <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote()">↻ 云端历史/收藏</button>
-      ${acct.sync&&acct.sync.state?`<span style="color:#666">同步: ${acct.sync.state}${acct.sync.pending?' (待传 '+acct.sync.pending+')':''}</span>`:''}`;
+      ${acct.sync&&acct.sync.state?`<span style="color:#666">同步: ${esc(acct.sync.state)}${acct.sync.pending?' (待传 '+acct.sync.pending+')':''}</span>`:''}`;
     grid.innerHTML = '<div style="color:#888;padding:20px">点击「云端历史/收藏」拉取; 看过的剧会同步到手机 App。</div>';
     acctRemote();
   }else{
@@ -150,14 +151,14 @@ async function acctSend(){
   try{ const r=await get('/desktop/account/send_code',{mobile:m});
     st.textContent = r.hasTicket ? '验证码已发送(需安全验证时登录时会提示)' : '验证码已发送';
     acct._ticket='';
-  }catch(e){ st.textContent='错误: '+e.message; }
+  }catch(e){ st.textContent='错误: '+esc(e.message); }
 }
 function showMfa(m, err){
   const st=document.getElementById('ast');
   const mins = m.expiresAt ? Math.max(0, Math.round((m.expiresAt - Date.now()/1000)/60)) : 0;
   st.innerHTML = `<div style="color:#fd6;margin-top:6px"><b>需安全验证(上行短信)</b>: 请用 <b>本机(登录手机号)</b> 发送一条短信<br>
-      收件人: <code>${m.smsNumber||'-'}</code> &nbsp; 内容: <code>${m.smsContent||'(空)'}</code>${mins?` &nbsp; ${mins} 分钟内有效`:''}</div>
-      ${m.smsQR?`<div style="margin:4px 0"><img src="${m.smsQR}" style="height:120px;background:#fff;padding:4px;border-radius:4px" title="用手机相机/短信 App 扫码"></div>`:''}
+      收件人: <code>${esc(m.smsNumber||'-')}</code> &nbsp; 内容: <code>${esc(m.smsContent||'(空)')}</code>${mins?` &nbsp; ${mins} 分钟内有效`:''}</div>
+      ${m.smsQR?`<div style="margin:4px 0"><img src="${esc(m.smsQR)}" style="height:120px;background:#fff;padding:4px;border-radius:4px" title="用手机相机/短信 App 扫码"></div>`:''}
       <button onclick="acctVerify()" style="margin-top:6px">我已发送短信, 完成验证</button> ${err?`<span style="color:#f66"> ${err}</span>`:''}`;
   acct._ticket='go-verify';
 }
@@ -168,7 +169,7 @@ async function acctLogin(){
     const r=await get('/desktop/account/login',{mobile:m,code:c,ticket:acct._ticket==='go-verify'?'':acct._ticket||''});
     if(r.mfaRequired){ showMfa(r.mfa||{}, r.error||''); return; }
     await acctRefresh();
-  }catch(e){ st.textContent='错误: '+e.message; }
+  }catch(e){ st.textContent='错误: '+esc(e.message); }
 }
 async function acctVerify(){
   const st=document.getElementById('ast'); st.textContent='验证中...';
@@ -177,22 +178,27 @@ async function acctVerify(){
     const r=await get('/desktop/account/login',{mobile:m,code:'0000',ticket:'go-verify'});
     if(r.mfaRequired){ showMfa(r.mfa||{}, r.error||''); return; }
     await acctRefresh();
-  }catch(e){ st.textContent='错误: '+e.message; }
+  }catch(e){ st.textContent='错误: '+esc(e.message); }
 }
 async function acctLogout(){ try{ await get('/desktop/account/logout',{}); }catch(e){} acctRefresh(); }
-let acctLimit = 60;
+let acctLimit = 60, acctSeq = 0;
 async function acctRemote(more){
   if(more) acctLimit = Math.min(acctLimit + 120, 500); else acctLimit = 60;
-  const r=await get('/desktop/account/remote',{limit:acctLimit});
+  const aseq = ++acctSeq;
+  let r;
+  try{ r = await get('/desktop/account/remote',{limit:acctLimit}); }
+  catch(e){ if(aseq===acctSeq){ grid.innerHTML='<div style="grid-column:1/-1;color:#c66;padding:20px">云端历史/收藏读取失败: '+esc(e.message)+'</div>'; } return; }
+  if(aseq!==acctSeq || !grid.isConnected) return;   // 期间切了页/又点了一次: 旧结果丢弃
   // #grid 本身是 auto-fill 网格: 片区必须用 grid-column:1/-1 占满整行, 内部再用自己的网格, 否则标题和卡片各占一个 150px 格子、卡片竖着叠成一列
-  const card = h => `<div class="card" onclick="openSeries('${h.seriesId}','${(h.title||'').replace(/'/g,'')}')">
-      <img class="cover" src="${h.cover||''}" loading="lazy" referrerpolicy="no-referrer">
-      <div class="info"><div class="t" title="${(h.title||'').replace(/"/g,'')}">${h.title||h.seriesId}</div>${h.episode?`<div class="m">看到第 ${h.episode} 集${h.total?' / '+h.total:''}</div>`:''}</div></div>`;
+  const card = h => `<div class="card" data-sid="${esc(h.seriesId)}" data-title="${esc(h.title||'')}">
+      <img class="cover" src="${esc(h.cover||'')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.opacity=.15">
+      <div class="info"><div class="t" title="${esc(h.title||'')}">${esc(h.title||h.seriesId)}</div>${h.episode?`<div class="m">看到第 ${h.episode} 集${h.total?' / '+h.total:''}</div>`:''}</div></div>`;
   let html='';
+  grid.onclick = ev => { const c = ev.target.closest && ev.target.closest('.card[data-sid]'); if(c && c.dataset.sid) openSeries(c.dataset.sid, c.dataset.title); };   // 事件委托: 点卡片打开剧
   if(r.historyOk && r.history.length){
     html += `<h3 style="margin:14px 0 8px;color:#ff6b35">▶ 继续观看(云端 ${r.historyTotal})</h3><div class="grid" style="padding:0">${r.history.map(card).join('')}</div>`;
     if(r.historyTotal > r.history.length) html += `<div style="text-align:center;padding:6px 0 4px"><button onclick="acctRemote(true)" style="min-width:160px">显示更多(已显示 ${r.history.length} / ${r.historyTotal})</button></div>`;
-  } else if(!r.historyOk){ html += `<div style="color:#c66;padding:10px 0">云端历史读取失败: ${r.error||''}</div>`; }
+  } else if(!r.historyOk){ html += `<div style="color:#c66;padding:10px 0">云端历史读取失败: ${esc(r.error||'')}</div>`; }
   if(r.favoritesOk && r.favorites.length){
     html += `<h3 style="margin:18px 0 8px;color:#ff6b35">★ 我的收藏(${r.favorites.length})</h3><div class="grid" style="padding:0">${r.favorites.map(card).join('')}</div>`;
   }
@@ -208,8 +214,8 @@ let BOARD_DEF = 'recommend';
 async function fillBoards(sel){
   let list = BOARDS_FALLBACK;
   try{ list = (await get('/rank/boards')).boards || list; }catch(e){}
-  sel.innerHTML = list.map(b=>`<option value="${b.id}">${b.name}</option>`).join('');
-  sel.value = localStorage.hqb || BOARD_DEF;
+  sel.innerHTML = list.map(b=>`<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+  sel.value = localStorage.hqb || BOARD_DEF; if(!sel.value || sel.selectedIndex < 0) sel.value = BOARD_DEF;   // 存过的榜单 id 已下线 → 回默认
   sel.onchange = ()=>{ localStorage.hqb = sel.value; doRank(); };
 }
 function renderSub(){
@@ -233,9 +239,9 @@ function renderSub(){
     doLatest();
   }
 }
-async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; try{ cards((await get('/search',{q:v})).results); }catch(e){ grid.innerHTML='错误: '+e.message; } }
-async function doRank(){ grid.innerHTML='加载中...'; try{ const r=await get('/rank',{board:document.getElementById('board').value,limit:30}); document.getElementById('bmode').textContent = r.name||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+e.message; } }
-async function doLatest(){ grid.innerHTML='加载中...'; try{ const r=await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60}); document.getElementById('lmode').textContent = r.mode||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+e.message; } }
+async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; try{ cards((await get('/search',{q:v})).results); }catch(e){ grid.innerHTML='错误: '+esc(e.message); } }
+async function doRank(){ grid.innerHTML='加载中...'; try{ const r=await get('/rank',{board:document.getElementById('board').value,limit:30}); document.getElementById('bmode').textContent = r.name||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+esc(e.message); } }
+async function doLatest(){ grid.innerHTML='加载中...'; try{ const r=await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60}); document.getElementById('lmode').textContent = r.mode||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+esc(e.message); } }
 
 function cards(list){
   if(!list||!list.length){ grid.innerHTML='无结果'; return; }
@@ -245,26 +251,28 @@ function cards(list){
     const hot = it.hot || (it.play_cnt? (it.play_cnt/10000|0)+'万播放':'');
     const cv = it.cover ? '/img?url='+encodeURIComponent(it.cover) : '';
     d.innerHTML = `<img class="cover" loading="lazy" src="${cv}" onerror="this.style.opacity=.15">
-      <div class="info"><div class="t">${it.rank?`<span class="rk">#${it.rank}</span>`:''}${it.title||''}${it.today?'<span class="badge">今日</span>':''}</div>
-      <div class="m">${it.episode_cnt||0}集 ${it.score?'★'+it.score:''} ${hot}</div></div>`;
+      <div class="info"><div class="t">${it.rank?`<span class="rk">#${esc(it.rank)}</span>`:''}${esc(it.title||'')}${it.today?'<span class="badge">今日</span>':''}</div>
+      <div class="m">${esc(it.episode_cnt||0)}集 ${it.score?'★'+esc(it.score):''} ${hot}</div></div>`;
     d.onclick = ()=>openSeries(it.series_id, it.title);
     grid.appendChild(d);
   });
 }
 
 const modal=document.getElementById('modal'), box=document.getElementById('box');
-function closeModal(){ modal.style.display='none'; playSeq++; fsKick++; dropPrefetch(); if(videoEl){ try{ videoEl.pause(); }catch(e){} } }
+function closeModal(){ modal.style.display='none'; playSeq++; fsKick++; dropPrefetch(); stopDanmaku(); if(videoEl){ try{ videoEl.pause(); }catch(e){} } }
 modal.onclick = e => { if(e.target===modal) closeModal(); };
-let curEps=[], curId=null, curVid=null;
+let curEps=[], curId=null, curVid=null, openSeq=0;
 async function openSeries(sid, title){
-  curId=sid; curTitle=title||''; stopDanmaku(); playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
+  const oseq=++openSeq;   // 快速连点两部剧: 旧剧的 /episodes 响应晚到时丢弃, 否则面板显示 A 的集数却是 B 的 id
+  curId=sid; curTitle=title||''; curCover=''; stopDanmaku(); playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="closeModal()">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
-    curEps = r.episodes; const m=r.meta;
+    if(oseq!==openSeq || curId!==sid) return;
+    curEps = r.episodes; const m=r.meta; curCover = (m && (m.cover||m.cover_url)) || '';
     box.innerHTML = `<span class="close" onclick="closeModal()">×</span>
-      <h2 style="margin:0 0 6px">${m.title} <button class="fav" id="favb" onclick="acctFav(this)" title="${acct&&acct.loggedIn?'收藏同步到手机红果账号':'需先登录'}" ${acct&&acct.loggedIn?'':'disabled style="opacity:.5"'}>♥ 收藏</button></h2>
-      <div class="m" style="color:#999">${m.status} · ${m.episode_cnt}集 · ${(m.play_cnt/10000|0)}万播放 · ${(m.category||[]).join('/')}</div>
-      <p style="font-size:13px;color:#bbb">${(m.intro||'').slice(0,160)}</p>
+      <h2 style="margin:0 0 6px">${esc(m.title)} <button class="fav" id="favb" onclick="acctFav(this)" title="${acct&&acct.loggedIn?'收藏同步到手机红果账号':'需先登录'}" ${acct&&acct.loggedIn?'':'disabled style="opacity:.5"'}>♥ 收藏</button></h2>
+      <div class="m" style="color:#999">${esc(m.status)} · ${esc(m.episode_cnt)}集 · ${(Number(m.play_cnt)||0)/10000|0}万播放 · ${esc((m.category||[]).join('/'))}</div>
+      <p style="font-size:13px;color:#bbb">${esc(String(m.intro||'').slice(0,160))}</p>
       <div class="row">范围: <input id="rng" placeholder="如 1-10 / all" value="all" style="width:110px">
         <button onclick="copyLinks()" title="每集的可播地址(/stream)">📋 复制直链(批量)</button>
         <button onclick="doDownload()" title="存到运行程序的电脑">下载到本机</button>
@@ -273,7 +281,7 @@ async function openSeries(sid, title){
         <label style="font-size:12px"><input type="checkbox" id="dmsw" ${localStorage.hqdm==='0'?'':'checked'}> 弹幕</label></div>
       <div class="hint" id="hint"></div>
       <div id="prog"></div>
-      <div class="eps">${curEps.map(e=>`<div class="ep" id="ep${e.index}" onclick="playEp(${e.index})" title="${(e.title||'').slice(0,20)}">${e.index}</div>`).join('')}</div>
+      <div class="eps">${curEps.map(e=>{ const i=Number(e.index); return `<div class="ep" id="ep${i}" onclick="playEp(${i})" title="${esc(String(e.title||'').slice(0,20))}">${i}</div>`; }).join('')}</div>
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
@@ -284,7 +292,7 @@ async function openSeries(sid, title){
     loadRelated(sid); loadComments(sid);
   }catch(e){ box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>错误: '+e.message; }
 }
-let lastUrl=''; let curTitle='';
+let lastUrl=''; let curTitle=''; let curCover='';
 async function copyText(t){ try{ await navigator.clipboard.writeText(t); return true; }catch(e){ return false; } }
 
 // ---- 弹幕(本地维护, Go 引擎) ----
@@ -293,7 +301,7 @@ function stopDanmaku(){ if(dmTimer){ clearTimeout(dmTimer); dmTimer=null; } cons
 function startDanmaku(vid){
   stopDanmaku(); if(ENGINE!=='go' || localStorage.hqdm==='0') return;
   dmItems=[]; const v=document.getElementById('hgv');
-  get('/danmaku',{series_id:curId,vid}).then(r=>{ dmItems=(r.items||[]).sort((a,b)=>a.t-b.t); if(v) pump(); }).catch(()=>{});
+  get('/danmaku',{series_id:curId,vid}).then(r=>{ if(curVid!==vid || v!==videoEl) return; dmItems=(r.items||[]).sort((a,b)=>a.t-b.t); pump(); }).catch(()=>{});
   function pump(){
     const wrap=document.getElementById('dm'); if(!wrap||!v){ return; }
     const now=v.currentTime, W=wrap.clientWidth||600;
@@ -315,17 +323,18 @@ async function loadComments(sid){
   const host=document.getElementById('cmts'); if(!host||ENGINE!=='go'||!curEps.length) return;
   try{
     const r=await get('/comments',{series_id:sid,vid:curEps[0].vid});
+    if(curId!==sid) return;   // 期间换剧了: 旧评论丢弃
     if(!r.items||!r.items.length){ host.innerHTML='<div style="color:#666;font-size:12px;margin-top:10px">暂无评论</div>'; return; }
     host.innerHTML = `<h3 style="margin:14px 0 2px;color:#ff6b35">评论 (${r.items.length})</h3>` + r.items.map(c=>`<div class="cm">
-      <img src="${c.avatar||''}" onerror="this.style.visibility='hidden'" referrerpolicy="no-referrer">
-      <div><div class="a">${c.author||'匿名'} · ${c.likes||0}👍${c.created?` · ${new Date(c.created*1000).toLocaleDateString()}`:''}${c.t?` · ${Math.floor(c.t/60)}:${String(Math.floor(c.t%60)).padStart(2,'0')}`:''}</div><div class="x">${(c.text||'').replace(/</g,'&lt;')}</div></div></div>`).join('');
+      <img src="${esc(c.avatar||'')}" onerror="this.style.visibility='hidden'" referrerpolicy="no-referrer">
+      <div><div class="a">${esc(c.author||'匿名')} · ${esc(c.likes||0)}👍${c.created?` · ${new Date(c.created*1000).toLocaleDateString()}`:''}${c.t?` · ${Math.floor(c.t/60)}:${String(Math.floor(c.t%60)).padStart(2,'0')}`:''}</div><div class="x">${esc(c.text||'')}</div></div></div>`).join('');
   }catch(e){ host.innerHTML=''; }
 }
 async function loadRelated(sid){
   const host=document.getElementById('rel'); if(!host||ENGINE!=='go') { if(host) host.innerHTML=''; return; }
-  try{ const r=await get('/related',{series_id:sid}); const items=[...(r.items||[]), ...(r.seasons||[])];
+  try{ const r=await get('/related',{series_id:sid}); if(curId!==sid) return; const items=[...(r.items||[]), ...(r.seasons||[])];
     host.innerHTML=''; items.slice(0,18).forEach(it=>{ const d=document.createElement('div'); d.className='card';
-      d.innerHTML=`<img class="cover" src="${it.cover?'/img?url='+encodeURIComponent(it.cover):''}" onerror="this.style.opacity=.15"><div class="info"><div class="t" style="font-size:12px">${it.title||''}</div></div>`;
+      d.innerHTML=`<img class="cover" src="${it.cover?'/img?url='+encodeURIComponent(it.cover):''}" onerror="this.style.opacity=.15"><div class="info"><div class="t" style="font-size:12px">${esc(it.title||'')}</div></div>`;
       d.onclick=()=>openSeries(it.series_id,it.title); host.appendChild(d); });
     if(!items.length) host.innerHTML='<span style="color:#666">无</span>';
   }catch(e){ host.innerHTML=''; }
@@ -375,6 +384,8 @@ function toggleFull(){
     if(req) req.call(playerEl).catch?.(()=>{}); else if(videoEl.webkitEnterFullscreen) videoEl.webkitEnterFullscreen();
   }catch(e){}
 }
+// 下一集的集号: 按 idx 在 curEps 里的位置找(不假设集号从 1 连续编号); 没有下一集返回 null
+function nextIdx(i){ const p=curEps.findIndex(e=>Number(e.index)===i); return p>=0 && p+1<curEps.length ? Number(curEps[p+1].index) : null; }
 function markEp(idx){ document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel'); }
 
 // ---- 下一集预加载: 当前集起播几秒后, 用一个隐藏 <video preload=auto> 把下一集整段拉进浏览器缓冲 ----
@@ -427,7 +438,7 @@ async function playEp(idx){
     const ep=r.episodes[0]||{}; const u=ep.url; lastUrl=u||''; const vid=ep.vid||'';
     const stream=API+'/stream'+q(vid?{series_id:sid,vid,quality:QUALITY}:{series_id:sid,ep:String(idx),quality:QUALITY});
     const local = ep.url_kind==='local_proxy';
-    document.getElementById('pctl').innerHTML = `第${idx}集 · ${ep.definition||QUALITY}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
+    document.getElementById('pctl').innerHTML = `第${idx}集 · ${esc(ep.definition||QUALITY)}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
       + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="toggleFull()" title="全屏(连播保持全屏; 双击画面同样)">⛶ 全屏</button> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button>`;
     let adopted = false;
     if(pfNext && pfNext.idx === idx && pfNext.seriesId === sid && String(vid) === pfNext.vid && pfNext.quality === QUALITY && !pfNext.el.error && !(v.webkitDisplayingFullscreen)){
@@ -444,27 +455,31 @@ async function playEp(idx){
     v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); };
     v.onplaying=()=>{ pmsg('');
       if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; }
-      if(curEps.length>idx){
+      const nx = nextIdx(idx);
+      if(nx!==null){
         // 起播 4 秒后开始预加载下一集(整集 ≈9MB, 局域网瞬间; 不与当前集争带宽)
-        pfTimer = setTimeout(()=>{ pfTimer = null; if(seq === playSeq && curId === sid && curEps.length>idx) prefetchNext(idx+1); }, 4000);
+        pfTimer = setTimeout(()=>{ pfTimer = null; if(seq === playSeq && curId === sid) prefetchNext(nx); }, 4000);
         // 用户快速拖到片尾时(4 秒还没到)也要来得及预加载; 监听挂在本集的 AbortController 上, 切集即清
-        const nearEnd = () => { if(!v.duration) return; if(v.duration - v.currentTime < 25){ v.removeEventListener('timeupdate', nearEnd); if(seq === playSeq && curEps.length>idx) prefetchNext(idx+1); } };
+        const nearEnd = () => { if(!v.duration) return; if(v.duration - v.currentTime < 25){ v.removeEventListener('timeupdate', nearEnd); if(seq === playSeq) prefetchNext(nx); } };
         v.addEventListener('timeupdate', nearEnd, { signal: ac.signal });
       } };
-    v.onended=()=>{ if(seq === playSeq && curEps.length>idx) playEp(idx+1); };
+    v.onended=()=>{ if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     curVid = vid || null; if(vid) startDanmaku(vid);
     // 登录状态下上报观看进度(同步到手机红果账号); 每30秒+暂停/结束时补报
     if(acct && acct.loggedIn){
-      const rep=()=>{ if(seq !== playSeq) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:encodeURIComponent(curTitle||'')})}`,{method:'POST'}).catch(()=>{}); };
-      v.ontimeupdate=()=>{ if(Math.floor(v.currentTime)%30===0) rep(); };
-      v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq && curEps.length>idx) playEp(idx+1); };
+      const rep=()=>{ if(seq !== playSeq) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:curTitle||'', cover:curCover||''})}`,{method:'POST'}).catch(()=>{}); };
+      let lastRep=-1;   // timeupdate 每秒触发 ~4 次: 同一个 30 秒刻度只报一次(以前一次刻度会连发 4~10 条)
+      v.ontimeupdate=()=>{ const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); } };
+      v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     }
-  }catch(e){ if(seq === playSeq){ pmsg(''); pinfo('错误: '+e.message); } }
+  }catch(e){ if(seq === playSeq){ pmsg(''); pinfo('错误: '+esc(e.message)); } }
 }
-function epNext(idx){ if(curEps.length>idx) playEp(idx+1); else pinfo('已经是最后一集'); }
+function epNext(idx){ const nx=nextIdx(idx); if(nx!==null) playEp(nx); else pinfo('已经是最后一集'); }
+// 后端给的直链基地址是它自己看到的 127.0.0.1:端口; 页面若是从服务器(8788)打开的, 换成页面自己的 origin
+function absUrl(u){ try{ const x=new URL(u, location.href); if((x.hostname==='127.0.0.1'||x.hostname==='localhost') && location.hostname!==x.hostname) return location.origin + x.pathname + x.search; return x.href; }catch(e){ return u; } }
 async function copyOne(){
   if(!lastUrl) return;
-  const ok=await copyText(lastUrl);
+  const ok=await copyText(absUrl(lastUrl));
   pinfo(ok?'已复制!':'复制失败');
 }
 async function copyLinks(){
@@ -472,12 +487,12 @@ async function copyLinks(){
   ensureInfo(); const p=document.getElementById('pinfo'); p.textContent='获取直链中...';
   try{
     const r=await get('/play',{series_id:curId,ep:rng});
-    const lines=r.episodes.filter(e=>e.url||e.stream_url).map(e=>e.url||API+e.stream_url);
+    const lines=r.episodes.filter(e=>e.url||e.stream_url).map(e=>absUrl(e.url||API+e.stream_url));
     if(!lines.length){ p.textContent='无可用直链'; return; }
     const ok=await copyText(lines.join('\n'));
     p.textContent = ok ? `已复制 ${lines.length} 条可播直链，粘到 IDM/迅雷 批量下载${ENGINE==='go'?'(本机解密流, 服务运行期间有效)':'(直链约6小时有效)'}`
                      : '复制失败, 手动复制前 20 条: '+lines.slice(0,20).join('  ')+(lines.length>20?'  …':'');
-  }catch(e){ p.textContent='错误: '+e.message; }
+  }catch(e){ p.textContent='错误: '+esc(e.message); }
 }
 function ensureInfo(){ let i=document.getElementById('pinfo'); if(!i){ const pr=document.getElementById('prog'); pr.insertAdjacentHTML('beforeend','<div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>'); } }
 async function doDownload(){
@@ -487,12 +502,15 @@ async function doDownload(){
   try{
     const r=await get('/download',{series_id:curId,ep:rng,ep_covers:epcov});
     const tid=r.task_id;
+    let errs=0;
     const poll=setInterval(async()=>{
-      const s=await get('/download/status',{task_id:tid});
-      p.textContent=`[${s.state}] ${s.done}/${s.total} 完成, 失败${s.failed}`;
-      if((s.state||'').startsWith('完成')||(s.state||'').startsWith('错误')){ clearInterval(poll); p.textContent+='\n保存到: '+(s.folder||''); }
+      try{
+        const s=await get('/download/status',{task_id:tid}); errs=0;
+        p.textContent=`[${s.state}] ${s.done}/${s.total} 完成, 失败${s.failed}`;
+        if((s.state||'').startsWith('完成')||(s.state||'').startsWith('错误')){ clearInterval(poll); p.textContent+='\n保存到: '+(s.folder||''); }
+      }catch(e){ if(++errs>=5){ clearInterval(poll); p.textContent+='\n状态查询失败: '+e.message; } }
     },1500);
-  }catch(e){ p.textContent='错误: '+e.message; }
+  }catch(e){ p.textContent='错误: '+esc(e.message); }
 }
 renderSub();
 // 页面打开就在后台读一次账号状态(收藏按钮的可用态要用; 账号 tab 会再刷新)

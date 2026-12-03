@@ -25,7 +25,7 @@ def cache_get(key):
     if _redis is not None:
         try:
             v = _redis.get("hg:" + key)
-            return pickle.loads(v) if v else None
+            return json.loads(v) if v else None
         except Exception:
             return None
     with _cache_lock:
@@ -40,7 +40,7 @@ def cache_get(key):
 def cache_set(key, val, ttl):
     if _redis is not None:
         try:
-            _redis.setex("hg:" + key, int(ttl), pickle.dumps(val))
+            _redis.setex("hg:" + key, int(ttl), json.dumps(val, ensure_ascii=False))
         except Exception:
             pass
         return

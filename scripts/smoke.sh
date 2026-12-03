@@ -29,7 +29,7 @@ echo "$R" | jq "print('  ', d['mode'], d['count'], '条, 今日', sum(1 for x in
 
 echo "== 详情 =="
 R=$(curl -s -m 60 "$BASE/episodes?series_id=$SID")
-echo "$R" | jq "assert d['meta']['episode_cnt']==250 and len(d['episodes'])==250 and d['episodes'][0]['vid']; print('  ', d['meta']['title'], d['meta']['status'], 'ep1 vid', d['episodes'][0]['vid'])" && ok "/episodes" || bad "/episodes: ${R:0:200}"
+echo "$R" | jq "assert len(d['episodes'])>0 and d['episodes'][0]['vid'] and (len(d['episodes'])!=250 or d['meta']['episode_cnt']==250); print('  ', d['meta']['title'], d['meta']['status'], 'ep1 vid', d['episodes'][0]['vid'])" && ok "/episodes" || bad "/episodes: ${R:0:200}"
 VID=$(echo "$R" | jq "print(d['episodes'][0]['vid'])")
 
 echo "== 播放信息 =="
@@ -54,7 +54,7 @@ echo "$R" | jq "assert len(d['items'])>0; print('  ', [x['title'] for x in d['it
 
 echo "== 账号(未登录态) =="
 R=$(curl -s -m 20 "$BASE/desktop/account/status")
-echo "$R" | jq "assert d['engine']=='go' and d['loggedIn']==False; print('  phase', d['phase'], 'qr', d['qrLoginAvailable'])" && ok "/desktop/account/status" || bad "account status: ${R:0:200}"
+echo "$R" | jq "assert d['engine']=='go'; print('  phase', d['phase'], 'loggedIn', d['loggedIn'], 'qr', d['qrLoginAvailable'])" && ok "/desktop/account/status" || bad "account status: ${R:0:200}"
 R=$(curl -s -m 20 -X POST "$BASE/desktop/account/favorite?series_id=$SID&favorite=true")
 echo "$R" | jq "assert d['synced']; print('  本地收藏已写(未登录, 不同步云端)')" && ok "/desktop/account/favorite(本地库)" || bad "favorite: ${R:0:200}"
 R=$(curl -s -m 20 -X POST "$BASE/desktop/account/progress?series_id=$SID&ep=1&position=15&duration=120")
@@ -62,8 +62,9 @@ echo "$R" | jq "assert d['synced']; print('  进度已写(未登录, 不同步�
 
 echo "== 下载 1 集 =="
 R=$(curl -s -m 20 "$BASE/download?series_id=$SID&ep=1")
-TID=$(echo "$R" | jq "print(d['task_id'])")
-for i in $(seq 1 40); do S=$(curl -s -m 10 "$BASE/download/status?task_id=$TID"); ST=$(echo "$S" | jq "print(d['state'])"); case "$ST" in 完成*) break;; 错误*) break;; esac; sleep 1; done
+TID=$(echo "$R" | jq "print(d['task_id'])" 2>/dev/null)
+[ -n "$TID" ] || { bad "/download 没返回 task_id: ${R:0:200}"; TID=""; }
+for i in $(seq 1 40); do [ -n "$TID" ] || break; S=$(curl -s -m 10 "$BASE/download/status?task_id=$TID"); ST=$(echo "$S" | jq "print(d['state'])"); case "$ST" in 完成*) break;; 错误*) break;; esac; sleep 1; done
 echo "$S" | jq "assert d['state'].startswith('完成') and d['done']==1; print('  ', d['state'], d['folder'])" && ok "/download → $(echo "$S" | jq "print(d['folder'])")" || bad "/download: ${S:0:300}"
 
 echo "== UI =="

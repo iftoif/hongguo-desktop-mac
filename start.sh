@@ -5,12 +5,12 @@
 #   --engine unidbg = 旧签名链(需 JDK17+), 仅作回退
 set -euo pipefail
 HERE="${0:A:h}"
-PORT="${1:-8787}"
-[ "$#" -gt 0 ] && shift
+PORT=8787
+if [[ "${1:-}" =~ ^[0-9]+$ ]]; then PORT="$1"; shift; fi   # ./start.sh --no-browser(不带端口) 以前会把 --no-browser 当端口
 
 ENGINE="go"
 for a in "$@"; do
-  case "$a" in --engine=unidbg) ENGINE="unidbg" ;; --engine) ENGINE="__next" ;; *) [ "$ENGINE" = "__next" ] && ENGINE="$a" ;; esac
+  case "$a" in --engine=unidbg) ENGINE="unidbg" ;; --engine=go) ENGINE="go" ;; --engine) ENGINE="__next" ;; *) if [ "$ENGINE" = "__next" ]; then ENGINE="$a"; fi ;; esac
 done
 
 # Python venv(首次自动创建; fastapi/uvicorn 两种引擎都要, 其余是旧 unidbg 链的依赖)

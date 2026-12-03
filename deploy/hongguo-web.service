@@ -4,18 +4,22 @@
 Description=hongguo web backend (红果短剧 Web UI/API, Go 引擎)
 After=network-online.target hongguo-core.service
 Wants=network-online.target
-Requires=hongguo-core.service
+Wants=hongguo-core.service
 
 [Service]
 Type=simple
 User=aaron
 Group=aaron
 WorkingDirectory=/opt/hongguo/backend
+# hongguo-core 是 Type=simple: exec 之后立刻算"已启动", 但 :8797 可能还没监听。
+# 不等的话 start_mac.py 会以为核心没起、自己再拉一份(共用 data 目录, 随后 EADDRINUSE)。
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do curl -sf -m 2 http://127.0.0.1:8797/api/v1/status >/dev/null && exit 0; sleep 1; done; echo "hongguo-core 60s 内未监听 8797" >&2; exit 1'
 ExecStart=/opt/hongguo/venv/bin/python /opt/hongguo/start_mac.py --no-browser --port 8787 --engine go
 Restart=on-failure
 RestartSec=3
 # 局域网经 OpenResty 进来的请求对后端算回环(共用一个限流桶), 放宽到 600/分钟
 Environment=RATE_PER_MIN=600
+Environment=PYTHONUNBUFFERED=1
 UMask=0077
 PrivateTmp=true
 NoNewPrivileges=true

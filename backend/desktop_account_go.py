@@ -84,7 +84,10 @@ def register(app):
             raise HTTPException(400, str(e))
         except EG.UpstreamResponseError:
             raise HTTPException(502, "Go 核心返回异常")
-        st = EG.account_status()
+        try:
+            st = EG.account_status()
+        except EG.CoreError as e:
+            raise HTTPException(502, str(e))
         return {"sent": True, "hasTicket": False, "retryTime": int(st.get("retry_after") or 0),
                 "phase": st.get("phase")}
 
@@ -95,15 +98,17 @@ def register(app):
         if ticket == "go-verify":
             # 第二步: 用户已按提示发上行短信, 轮询核心确认并完成登录
             status, err = _account("verify")
-            if err:
-                raise HTTPException(400, err)
+            status = status or {}
             view = _session_view(status)
             if view["loggedIn"]:
                 return dict(view, mfaRequired=False, loggedIn=True)
+            # 短信还没到时核心回 ok=false+phase=mfa: 这不是失败, 仍要回 mfaRequired 让前端继续等
             mfa = _mfa_view(status)
             if mfa:
                 return {"mfaRequired": True, "ticket": "go-verify", "mfa": mfa,
                         "error": status.get("error") or "还没收到你的上行短信, 发送后等几秒再点"}
+            if err:
+                raise HTTPException(400, err)
             raise HTTPException(400, status.get("error") or "验证失败, 请重新获取验证码")
         # 第一步: 验证码登录
         status, err = _account("login", body={"phone": mobile.strip(), "code": code.strip()})
@@ -129,10 +134,22 @@ def register(app):
     @app.get("/desktop/account/remote")
     def desktop_account_remote(limit: int = Query(30, ge=1, le=500)):
         """云端观看历史/收藏: 核心在登录后自动拉取云端库并合并到本地库, 这里触发一次同步再读快照。"""
-        status = EG.account_status()
+        try:
+            status = EG.account_status()
+        except EG.CoreError as e:
+            raise HTTPException(502, str(e))
         if not status.get("logged_in"):
             return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
                     "favoritesOk": False, "error": "未登录"}
+        # 已同步过且没有待传的, 不再触发/等待同步(以前每次打开账号页都要白等 3 秒)
+        _sync = status.get("sync") or {}
+        if str(_sync.get("state") or "idle") in ("idle", "synced") and not int(_sync.get("pending") or 0):
+            try:
+                snap = EG.library_snapshot()
+            except EG.CoreError as e:
+                return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
+                        "favoritesOk": False, "error": str(e)}
+            return _library_view(snap, limit)
         # 核心的 /account/sync 只是 signalSync(): 云端拉取在后台异步跑, 立刻读快照会拿到同步前的空库
         # (表现为刚登录就"云端暂无历史/收藏")。这里等它跑完: 先等到 syncing 出现, 再等它离开 syncing。
         import time as _time
@@ -159,11 +176,14 @@ def register(app):
         except EG.CoreError as e:
             return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
                     "favoritesOk": False, "error": str(e)}
+        return _library_view(snap, limit)
+
+    def _library_view(snap, limit):
         entries = snap.get("entries") or []
 
         def _view(e):
             d = e.get("drama") or {}
-            return {"seriesId": str(d.get("series_id") or ""), "title": d.get("title") or "",
+            return {"seriesId": str(d.get("series_id") or e.get("series_id") or ""), "title": d.get("title") or "",
                     "cover": d.get("cover_fallback") or d.get("cover") or "",
                     "episode": int(e.get("episode") or 0), "total": int(d.get("episode_count") or 0),
                     "position": int(e.get("position") or 0), "updatedAt": int(e.get("last_played_at") or 0)}
@@ -194,6 +214,7 @@ def register(app):
         if not target:
             raise HTTPException(404, "集号不存在")
         drama = {"series_id": sid, "title": title or meta.get("title") or sid, "episode_count": total or len(eps)}
+        cover = cover or meta.get("cover") or ""
         if cover:
             drama["cover"] = cover
         try:

@@ -48,6 +48,9 @@ def register(app):
         # 2046：不是失败，是要求先做身份验证。返回 200 + mfaRequired，
         # 前端据此显示验证页；当失败处理会让这条路永远走不通。
         if result.get("mfaRequired"):
+            # mfa 上下文里带 passport cookie/内部回放字段, 不能原样回给浏览器
+            result["mfa"] = {k: v for k, v in (result.get("mfa") or {}).items()
+                             if k not in ("cookie", "token", "headers")}
             return result
         if not result.get("ok"):
             detail = str(result.get("error") or "登录失败")

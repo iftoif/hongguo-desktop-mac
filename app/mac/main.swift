@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             defaults.set(normalizedAddress ?? "", forKey: "serverURL")
         }
         buildMenu()
+        // 防 App Nap: 暂停时系统可能把网页/媒体进程挂起, 恢复播放后画面不刷新
+        _ = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "播放器需随时响应恢复播放")
 
         let cfg = WKWebViewConfiguration()
         cfg.preferences.isElementFullscreenEnabled = true                    // Fullscreen API(容器全屏; 默认 NO), macOS 12.3+
@@ -194,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failCount = 0
         NSLog("[hg] didFinish url=%@", webView.url?.absoluteString ?? "-")
+        webView.evaluateJavaScript("try{localStorage.nativeFS=\'\(UserDefaults.standard.bool(forKey: "nativeFS") ? 1 : 0)\';}catch(e){}", completionHandler: nil)
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         NSLog("[hg] fail url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
@@ -214,6 +217,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         winMenu.addItem(withTitle: "全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         winItem.submenu = winMenu; main.addItem(winItem)
+        let playItem = NSMenuItem(); let playMenu = NSMenu(title: "播放")
+        let nativeFS = NSMenuItem(title: "原生视频全屏(不带弹幕; 暂停久了恢复更稳)", action: #selector(toggleNativeFS), keyEquivalent: "")
+        nativeFS.state = UserDefaults.standard.bool(forKey: "nativeFS") ? .on : .off
+        playMenu.addItem(nativeFS); playItem.submenu = playMenu; main.addItem(playItem)
         let editItem = NSMenuItem(); let editMenu = NSMenu(title: "编辑")
         editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -222,6 +229,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.mainMenu = main
     }
     @objc func reload() { web.reload() }
+    @objc func toggleNativeFS() {
+        let on = !UserDefaults.standard.bool(forKey: "nativeFS")
+        UserDefaults.standard.set(on, forKey: "nativeFS")
+        if let item = (NSApp.mainMenu?.items.first { $0.submenu?.title == "播放" })?.submenu?.items.first { item.state = on ? .on : .off }
+        web.evaluateJavaScript("try{localStorage.nativeFS='\(on ? 1 : 0)';}catch(e){}", completionHandler: nil)
+    }
     @objc func setServer() {
         let alert = NSAlert(); alert.messageText = "服务器地址"; alert.informativeText = "留空 = 本机服务(start.sh); 填 http://192.168.11.120:8788 则直连服务器(不拉本地服务)。\n可带凭据 http://用户:密码@192.168.11.120:8788, 这样 Basic Auth 不再弹框。重启后生效。"
         let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 22)); tf.stringValue = UserDefaults.standard.string(forKey: "serverURL") ?? ""; tf.placeholderString = "http://用户:密码@192.168.11.120:8788"

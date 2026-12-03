@@ -340,8 +340,28 @@ function ensurePlayer(p){
 function pmsg(t){ const m=document.getElementById('pmsg'); if(!m) return; if(!t){ m.style.display='none'; return; } m.textContent=t; m.style.display='flex'; }
 function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent=t; }
 function isFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+// ---- 全屏"暂停久了恢复后画面卡死"自愈: play() 后 2s 内没有新视频帧就重新挂载图层, 再不行退出容器全屏 ----
+// (Webkit 在容器全屏里, 页面本身被全屏窗口遮住; 暂停久后恢复时 DOM/媒体状态都是 Playing 但画面不刷新)
+let fsKick = 0;
+function watchResume(v){
+  if(!v || !('requestVideoFrameCallback' in v) || !isFull()) return;
+  const my = ++fsKick; let got = false; const tick = () => { got = true; };
+  const still = () => my === fsKick && !v.paused && !got;
+  v.requestVideoFrameCallback(tick);
+  setTimeout(()=>{ if(!still()) return; console.warn('[hg] 全屏恢复后无新帧 → 重新插入 video');
+    v.parentNode && v.parentNode.appendChild(v); v.requestVideoFrameCallback(tick);
+    setTimeout(()=>{ if(!still()) return; console.warn('[hg] 仍无帧 → 闪一下 visibility 触发重绘');
+      v.style.visibility='hidden'; void v.offsetHeight; v.style.visibility=''; v.requestVideoFrameCallback(tick);
+      setTimeout(()=>{ if(!still()) return; console.warn('[hg] 仍无帧 → 退出容器全屏'); (document.exitFullscreen||document.webkitExitFullscreen).call(document); }, 2000);
+    }, 2000);
+  }, 2000);
+}
 function toggleFull(){
   try{
+    // 可选: 原生视频全屏(App 菜单里勾选) —— 不带弹幕, 但走 Safari 同款 AVPlayer 全屏通道, 最稳
+    if(localStorage.nativeFS==='1' && videoEl && videoEl.webkitSupportsFullscreen){
+      if(videoEl.webkitDisplayingFullscreen) videoEl.webkitExitFullscreen(); else videoEl.webkitEnterFullscreen(); return;
+    }
     if(isFull()){ (document.exitFullscreen||document.webkitExitFullscreen).call(document); return; }
     // 优先容器全屏(弹幕可见); 浏览器不让容器全屏时退回视频自身全屏
     const req = playerEl.requestFullscreen || playerEl.webkitRequestFullscreen;
@@ -390,6 +410,7 @@ async function playEp(idx){
       + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="toggleFull()" title="全屏(连播保持全屏; 双击画面同样)">⛶ 全屏</button> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button>`;
     // 预加载过的下一集: src 已经是这一集(vid 形式), 不换源 → 已缓冲的数据直接可用
     if(!(vid && v.src && v.src.includes('vid='+vid))){ delete v.dataset.adopted; delete v.dataset.pf; v.src = stream; }
+    v.onplay = ()=>watchResume(v);   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈
     v.play().catch(()=>{ v.muted = true; v.play().catch(()=>{}); });   // 极少数情况下未静音自动播放被拦: 宁可静音起播, 用户可在控制条取消
     v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); };
     v.onplaying=()=>{ pmsg(''); if(curEps.length>idx && !v.dataset.pf){ v.dataset.pf=1;

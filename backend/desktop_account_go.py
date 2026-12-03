@@ -127,7 +127,7 @@ def register(app):
         return {"loggedIn": False}
 
     @app.get("/desktop/account/remote")
-    def desktop_account_remote(limit: int = Query(30, ge=1, le=200)):
+    def desktop_account_remote(limit: int = Query(30, ge=1, le=500)):
         """云端观看历史/收藏: 核心在登录后自动拉取云端库并合并到本地库, 这里触发一次同步再读快照。"""
         status = EG.account_status()
         if not status.get("logged_in"):

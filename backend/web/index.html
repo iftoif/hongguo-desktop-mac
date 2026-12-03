@@ -164,24 +164,23 @@ async function acctVerify(){
   }catch(e){ st.textContent='错误: '+e.message; }
 }
 async function acctLogout(){ try{ await get('/desktop/account/logout',{}); }catch(e){} acctRefresh(); }
-async function acctRemote(){
-  const r=await get('/desktop/account/remote',{limit:60});
+let acctLimit = 60;
+async function acctRemote(more){
+  if(more) acctLimit = Math.min(acctLimit + 120, 500); else acctLimit = 60;
+  const r=await get('/desktop/account/remote',{limit:acctLimit});
+  // #grid 本身是 auto-fill 网格: 片区必须用 grid-column:1/-1 占满整行, 内部再用自己的网格, 否则标题和卡片各占一个 150px 格子、卡片竖着叠成一列
+  const card = h => `<div class="card" onclick="openSeries('${h.seriesId}','${(h.title||'').replace(/'/g,'')}')">
+      <img class="cover" src="${h.cover||''}" loading="lazy" referrerpolicy="no-referrer">
+      <div class="info"><div class="t" title="${(h.title||'').replace(/"/g,'')}">${h.title||h.seriesId}</div>${h.episode?`<div class="m">看到第 ${h.episode} 集${h.total?' / '+h.total:''}</div>`:''}</div></div>`;
   let html='';
   if(r.historyOk && r.history.length){
-    html += `<h3 style="margin:14px 0 8px;color:#ff6b35">▶ 继续观看(云端 ${r.historyTotal})</h3><div class="grid" style="padding:0">`;
-    html += r.history.map(h=>`<div class="card" onclick="openSeries('${h.seriesId}','${(h.title||'').replace(/'/g,'')}')">
-      <img class="cover" src="${h.cover}" loading="lazy" referrerpolicy="no-referrer">
-      <div class="info"><div class="t">${h.title||h.seriesId}</div><div class="m">看到第 ${h.episode} 集${h.total?' / '+h.total:''}</div></div></div>`).join('');
-    html += '</div>';
+    html += `<h3 style="margin:14px 0 8px;color:#ff6b35">▶ 继续观看(云端 ${r.historyTotal})</h3><div class="grid" style="padding:0">${r.history.map(card).join('')}</div>`;
+    if(r.historyTotal > r.history.length) html += `<div style="text-align:center;padding:6px 0 4px"><button onclick="acctRemote(true)" style="min-width:160px">显示更多(已显示 ${r.history.length} / ${r.historyTotal})</button></div>`;
   } else if(!r.historyOk){ html += `<div style="color:#c66;padding:10px 0">云端历史读取失败: ${r.error||''}</div>`; }
   if(r.favoritesOk && r.favorites.length){
-    html += `<h3 style="margin:18px 0 8px;color:#ff6b35">★ 我的收藏(${r.favorites.length})</h3><div class="grid" style="padding:0">`;
-    html += r.favorites.map(h=>`<div class="card" onclick="openSeries('${h.seriesId}','${(h.title||'').replace(/'/g,'')}')">
-      <img class="cover" src="${h.cover||''}" loading="lazy" referrerpolicy="no-referrer">
-      <div class="info"><div class="t">${h.title||h.seriesId}</div></div></div>`).join('');
-    html += '</div>';
+    html += `<h3 style="margin:18px 0 8px;color:#ff6b35">★ 我的收藏(${r.favorites.length})</h3><div class="grid" style="padding:0">${r.favorites.map(card).join('')}</div>`;
   }
-  grid.innerHTML = html || '<div style="color:#888;padding:20px">云端暂无历史/收藏。</div>';
+  grid.innerHTML = html ? `<div style="grid-column:1/-1;min-width:0">${html}</div>` : '<div style="grid-column:1/-1;color:#888;padding:20px">云端暂无历史/收藏。</div>';
 }
 async function acctFav(btn){
   const on = !btn.classList.contains('on');

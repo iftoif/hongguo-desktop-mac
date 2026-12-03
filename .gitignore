@@ -5,3 +5,5 @@ __pycache__/
 *.pyc
 runtime/
 *.log
+bin/
+.DS_Store

@@ -1059,5 +1059,21 @@ def main():
         print(__doc__)
 
 
+# ---- 本地维护: 引擎切换(Go 核心 / unidbg) ----
+# HONGGUO_ENGINE=go(默认): 走 engine_go.py 适配的 Go 核心引擎(start_mac.py 拉起 bin/hongguotv-core,
+#   监听 127.0.0.1:8797)。设备注册、playback-v5 签名、CENC 解密、Range 媒体、账号与云同步、
+#   弹幕/评论全在核心里; 本模块只剩协议翻译。不需要 Java。
+# HONGGUO_ENGINE=unidbg: 旧路径(unidbg 签名 jar + 本文件的直连实现)。上游 dddmiku/waligora 仓库
+#   已删除, 签名 jar 不再有更新, 仅作回退。
+# install() 直接改写本模块命名空间 —— 其它模块都是 `import hongguo as H` 后按属性调用,
+# 不需要改动任何调用方。
+if (os.environ.get("HONGGUO_ENGINE") or "go").strip().lower() == "go":
+    try:
+        import engine_go as _engine_go
+        _engine_go.install(globals())
+    except Exception as _engine_error:  # 装不上就保留原实现, server.py 启动时会打印原因
+        print("[hongguo] Go 引擎未启用:", type(_engine_error).__name__, _engine_error)
+
+
 if __name__ == "__main__":
     main()

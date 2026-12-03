@@ -9,6 +9,8 @@
   body { margin:0; font-family:-apple-system,"Microsoft YaHei",sans-serif; background:#141414; color:#eee; }
   header { background:#1f1f1f; padding:10px 16px; display:flex; gap:10px; align-items:center; position:sticky; top:0; z-index:10; flex-wrap:wrap; }
   header h1 { font-size:18px; margin:0; color:#ff6b35; }
+  #eng { font-size:11px; color:#888; border:1px solid #333; border-radius:10px; padding:1px 8px; }
+  #eng.ok { color:#9c9; border-color:#3a5; } #eng.bad { color:#f66; border-color:#a44; }
   .tabs { display:flex; gap:6px; }
   .tab { padding:6px 14px; background:#2a2a2a; border-radius:16px; cursor:pointer; font-size:14px; }
   .tab.on { background:#ff6b35; color:#fff; }
@@ -16,7 +18,7 @@
   button { cursor:pointer; }
   button:hover { background:#ff6b35; }
   #key { width:120px; }
-  .sub { padding:8px 16px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; background:#191919; }
+  .sub { padding:8px 16px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; background:#191919; font-size:13px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:14px; padding:16px; }
   .card { background:#1f1f1f; border-radius:8px; overflow:hidden; cursor:pointer; transition:.15s; }
   .card:hover { transform:translateY(-3px); outline:2px solid #ff6b35; }
@@ -25,8 +27,9 @@
   .card .t { font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .card .m { font-size:12px; color:#999; margin-top:3px; }
   .badge { display:inline-block; background:#ff6b35; color:#fff; font-size:10px; padding:1px 5px; border-radius:3px; margin-left:4px; }
+  .rk { display:inline-block; background:#444; color:#ffd166; font-size:10px; padding:1px 5px; border-radius:3px; margin-right:4px; }
   #modal { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:20; }
-  #modal .box { background:#1f1f1f; border-radius:10px; width:min(720px,92vw); max-height:88vh; overflow:auto; padding:20px; }
+  #modal .box { background:#1f1f1f; border-radius:10px; width:min(760px,92vw); max-height:88vh; overflow:auto; padding:20px; }
   .eps { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
   .ep { width:42px; height:34px; display:flex; align-items:center; justify-content:center; background:#2a2a2a; border-radius:5px; cursor:pointer; font-size:13px; }
   .ep:hover,.ep.sel { background:#ff6b35; }
@@ -34,11 +37,25 @@
   #prog { font-size:13px; color:#9c9; white-space:pre-wrap; }
   .close { float:right; cursor:pointer; color:#888; font-size:22px; }
   a { color:#6cf; }
+  .hint { font-size:12px; color:#888; margin:-4px 0 6px; }
+  /* 播放器 + 弹幕 */
+  #player { position:relative; background:#000; border-radius:8px; overflow:hidden; margin:6px 0; max-height:52vh; }
+  #player video { display:block; width:100%; max-height:52vh; }
+  #dm { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  #dm span { position:absolute; left:100%; white-space:nowrap; font-size:18px; font-weight:600; color:#fff;
+    text-shadow:0 0 2px #000,0 1px 2px #000; will-change:transform; }
+  .cm { border-top:1px solid #333; padding:8px 0; font-size:13px; display:flex; gap:10px; }
+  .cm img { width:32px; height:32px; border-radius:50%; background:#333; flex:none; }
+  .cm .a { color:#999; font-size:12px; } .cm .x { color:#ddd; margin-top:2px; word-break:break-all; }
+  .rel { display:flex; gap:10px; overflow-x:auto; padding:6px 0; }
+  .rel .card { width:110px; flex:none; }
+  .fav.on { background:#ff6b35; color:#fff; }
 </style>
 </head>
 <body>
 <header>
   <h1>🎬 红果短剧</h1>
+  <span id="eng" title="当前解析引擎">引擎 …</span>
   <div class="tabs">
     <div class="tab on" data-v="search">搜索</div>
     <div class="tab" data-v="rank">榜单</div>
@@ -58,9 +75,15 @@
 const API = location.origin;
 function key(){ return document.getElementById('key').value.trim(); }
 function q(p){ p = p||{}; if(key()) p.api_key=key(); return '?'+new URLSearchParams(p); }
-async function get(path, p){ const r = await fetch(API+path+q(p)); if(!r.ok) throw new Error((await r.json()).detail||r.status); return r.json(); }
+async function get(path, p){ const r = await fetch(API+path+q(p)); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'?d:JSON.stringify(d||r.status)); } return r.json(); }
 localStorage.k && (document.getElementById('key').value = localStorage.k);
 document.getElementById('key').onchange = e => localStorage.k = e.target.value;
+
+// ---- 引擎角标(Go 核心 / unidbg) ----
+let ENGINE='unidbg', QUALITY = localStorage.hqq || '1080P';
+(async()=>{ try{ const e=await get('/engine'); ENGINE=e.engine||'unidbg'; const el=document.getElementById('eng');
+  if(ENGINE==='go'){ el.textContent = e.core_ok ? `Go 核心 ${e.core_version||''}` : 'Go 核心 ✗ 不可达'; el.className = e.core_ok?'ok':'bad'; el.title = e.core_url||''; }
+  else { el.textContent='unidbg 引擎'; el.title='旧签名链'; } }catch(e){} })();
 
 let view = 'search';
 const sub = document.getElementById('sub'), grid = document.getElementById('grid');
@@ -80,7 +103,8 @@ function renderAcct(){
   if(view!=='account') return;
   if(acct.loggedIn){
     sub.innerHTML = `<span style="color:#9c9">已登录: ${acct.userName||acct.mobile||acct.uid}</span>
-      <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote()">↻ 云端历史/收藏</button>`;
+      <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote()">↻ 云端历史/收藏</button>
+      ${acct.sync&&acct.sync.state?`<span style="color:#666">同步: ${acct.sync.state}${acct.sync.pending?' (待传 '+acct.sync.pending+')':''}</span>`:''}`;
     grid.innerHTML = '<div style="color:#888;padding:20px">点击「云端历史/收藏」拉取; 看过的剧会同步到手机 App。</div>';
     acctRemote();
   }else{
@@ -100,12 +124,30 @@ async function acctSend(){
     acct._ticket='';
   }catch(e){ st.textContent='错误: '+e.message; }
 }
+function showMfa(m, err){
+  const st=document.getElementById('ast');
+  const mins = m.expiresAt ? Math.max(0, Math.round((m.expiresAt - Date.now()/1000)/60)) : 0;
+  st.innerHTML = `<div style="color:#fd6;margin-top:6px"><b>需安全验证(上行短信)</b>: 请用 <b>本机(登录手机号)</b> 发送一条短信<br>
+      收件人: <code>${m.smsNumber||'-'}</code> &nbsp; 内容: <code>${m.smsContent||'(空)'}</code>${mins?` &nbsp; ${mins} 分钟内有效`:''}</div>
+      ${m.smsQR?`<div style="margin:4px 0"><img src="${m.smsQR}" style="height:120px;background:#fff;padding:4px;border-radius:4px" title="用手机相机/短信 App 扫码"></div>`:''}
+      <button onclick="acctVerify()" style="margin-top:6px">我已发送短信, 完成验证</button> ${err?`<span style="color:#f66"> ${err}</span>`:''}`;
+  acct._ticket='go-verify';
+}
 async function acctLogin(){
   const m=document.getElementById('mobi').value.trim(), c=document.getElementById('vcode').value.trim(), st=document.getElementById('ast');
   st.textContent='登录中...';
   try{
-    const r=await get('/desktop/account/login',{mobile:m,code:c,ticket:acct._ticket||''});
-    if(r.mfaRequired){ st.textContent='需安全验证: '+((r.error||'')+' 请等几秒再点一次登录'); acct._ticket=r.ticket||''; return; }
+    const r=await get('/desktop/account/login',{mobile:m,code:c,ticket:acct._ticket==='go-verify'?'':acct._ticket||''});
+    if(r.mfaRequired){ showMfa(r.mfa||{}, r.error||''); return; }
+    await acctRefresh();
+  }catch(e){ st.textContent='错误: '+e.message; }
+}
+async function acctVerify(){
+  const st=document.getElementById('ast'); st.textContent='验证中...';
+  try{
+    const m=document.getElementById('mobi').value.trim();
+    const r=await get('/desktop/account/login',{mobile:m,code:'0000',ticket:'go-verify'});
+    if(r.mfaRequired){ showMfa(r.mfa||{}, r.error||''); return; }
     await acctRefresh();
   }catch(e){ st.textContent='错误: '+e.message; }
 }
@@ -129,7 +171,20 @@ async function acctRemote(){
   }
   grid.innerHTML = html || '<div style="color:#888;padding:20px">云端暂无历史/收藏。</div>';
 }
+async function acctFav(btn){
+  const on = !btn.classList.contains('on');
+  try{ await get('/desktop/account/favorite',{series_id:curId,favorite:on}); btn.classList.toggle('on',on); btn.textContent = on?'♥ 已收藏':'♥ 收藏'; }catch(e){ alert(e.message); }
+}
 
+const BOARDS_FALLBACK = [{id:'recommend',name:'推荐榜'},{id:'hot',name:'热播榜'},{id:'new',name:'新剧榜'},{id:'real',name:'真人剧榜'},{id:'comic',name:'漫剧榜'},{id:'ai',name:'AI剧榜'}];
+let BOARD_DEF = 'recommend';
+async function fillBoards(sel){
+  let list = BOARDS_FALLBACK;
+  try{ list = (await get('/rank/boards')).boards || list; }catch(e){}
+  sel.innerHTML = list.map(b=>`<option value="${b.id}">${b.name}</option>`).join('');
+  sel.value = localStorage.hqb || BOARD_DEF;
+  sel.onchange = ()=>{ localStorage.hqb = sel.value; doRank(); };
+}
 function renderSub(){
   grid.innerHTML='';
   if(view==='search'){
@@ -138,17 +193,20 @@ function renderSub(){
   } else if(view==='account'){
     renderAcct();
   } else if(view==='rank'){
-    sub.innerHTML = `<select id="board"><option value="recommend">推荐榜</option><option value="hot">热播榜</option><option value="new">新剧榜</option></select><button onclick="doRank()">刷新</button>`;
-    doRank();
+    const sel=document.createElement('select'); sel.id='board';
+    sub.innerHTML=''; sub.appendChild(sel); sub.insertAdjacentHTML('beforeend','<button onclick="doRank()">刷新</button><span id="bmode" style="color:#666"></span>');
+    fillBoards(sel).then(doRank);
   } else {
     sub.innerHTML = `<select id="genre"><option value="short_play">短剧</option><option value="comic_series">漫剧</option><option value="ai_series">AI短剧</option></select>
-      <label><input type="checkbox" id="today" checked> 仅今日上新</label><button onclick="doLatest()">刷新</button>`;
+      <label><input type="checkbox" id="today" checked> 仅今日上新</label><button onclick="doLatest()">刷新</button><span id="lmode" style="color:#666"></span>`;
+    document.getElementById('genre').onchange = doLatest;
+    document.getElementById('today').onchange = doLatest;
     doLatest();
   }
 }
 async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; try{ cards((await get('/search',{q:v})).results); }catch(e){ grid.innerHTML='错误: '+e.message; } }
-async function doRank(){ grid.innerHTML='加载中...'; try{ cards((await get('/rank',{board:document.getElementById('board').value,limit:30})).items); }catch(e){ grid.innerHTML='错误: '+e.message; } }
-async function doLatest(){ grid.innerHTML='加载中...'; try{ cards((await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60})).items); }catch(e){ grid.innerHTML='错误: '+e.message; } }
+async function doRank(){ grid.innerHTML='加载中...'; try{ const r=await get('/rank',{board:document.getElementById('board').value,limit:30}); document.getElementById('bmode').textContent = r.name||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+e.message; } }
+async function doLatest(){ grid.innerHTML='加载中...'; try{ const r=await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60}); document.getElementById('lmode').textContent = r.mode||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+e.message; } }
 
 function cards(list){
   if(!list||!list.length){ grid.innerHTML='无结果'; return; }
@@ -158,7 +216,7 @@ function cards(list){
     const hot = it.hot || (it.play_cnt? (it.play_cnt/10000|0)+'万播放':'');
     const cv = it.cover ? '/img?url='+encodeURIComponent(it.cover) : '';
     d.innerHTML = `<img class="cover" loading="lazy" src="${cv}" onerror="this.style.opacity=.15">
-      <div class="info"><div class="t">${it.title||''}${it.today?'<span class="badge">今日</span>':''}</div>
+      <div class="info"><div class="t">${it.rank?`<span class="rk">#${it.rank}</span>`:''}${it.title||''}${it.today?'<span class="badge">今日</span>':''}</div>
       <div class="m">${it.episode_cnt||0}集 ${it.score?'★'+it.score:''} ${hot}</div></div>`;
     d.onclick = ()=>openSeries(it.series_id, it.title);
     grid.appendChild(d);
@@ -169,41 +227,98 @@ const modal=document.getElementById('modal'), box=document.getElementById('box')
 modal.onclick = e => { if(e.target===modal) modal.style.display='none'; };
 let curEps=[], curId=null;
 async function openSeries(sid, title){
-  curId=sid; curTitle=title||''; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
+  curId=sid; curTitle=title||''; stopDanmaku(); modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
     curEps = r.episodes; const m=r.meta;
     box.innerHTML = `<span class="close" onclick="modal.style.display='none'">×</span>
-      <h2 style="margin:0 0 6px">${m.title}</h2>
+      <h2 style="margin:0 0 6px">${m.title} <button class="fav" id="favb" onclick="acctFav(this)" title="${acct&&acct.loggedIn?'收藏同步到手机红果账号':'需先登录'}" ${acct&&acct.loggedIn?'':'disabled style="opacity:.5"'}>♥ 收藏</button></h2>
       <div class="m" style="color:#999">${m.status} · ${m.episode_cnt}集 · ${(m.play_cnt/10000|0)}万播放 · ${(m.category||[]).join('/')}</div>
-      <p style="font-size:13px;color:#bbb">${(m.intro||'').slice(0,120)}</p>
+      <p style="font-size:13px;color:#bbb">${(m.intro||'').slice(0,160)}</p>
       <div class="row">范围: <input id="rng" placeholder="如 1-10 / all" value="all" style="width:110px">
-        <button onclick="copyLinks()">📋 复制直链(批量)</button>
-        <button onclick="doDownload()" title="存到运行程序的电脑">下载到服务器</button>
-        <label style="font-size:12px"><input type="checkbox" id="epcov"> 含封面</label></div>
-      <div style="font-size:12px;color:#888;margin:-4px 0 6px">复制的直链粘到 IDM/迅雷 等下载器即可直连字节CDN下到本地(不占服务器带宽)。点集号可单集操作。</div>
+        <button onclick="copyLinks()" title="每集的可播地址(/stream)">📋 复制直链(批量)</button>
+        <button onclick="doDownload()" title="存到运行程序的电脑">下载到本机</button>
+        <label style="font-size:12px"><input type="checkbox" id="epcov"> 含封面</label>
+        <label style="font-size:12px">清晰度 <select id="qual" style="padding:4px 6px">${['1080P','720P','540P','480P','360P'].map(x=>`<option ${x===QUALITY?'selected':''}>${x}</option>`).join('')}</select></label>
+        <label style="font-size:12px"><input type="checkbox" id="dmsw" ${localStorage.hqdm==='0'?'':'checked'}> 弹幕</label></div>
+      <div class="hint" id="hint"></div>
       <div id="prog"></div>
-      <div class="eps">${curEps.map(e=>`<div class="ep" onclick="playEp(${e.index})" title="${(e.title||'').slice(0,20)}">${e.index}</div>`).join('')}</div>`;
+      <div class="eps">${curEps.map(e=>`<div class="ep" id="ep${e.index}" onclick="playEp(${e.index})" title="${(e.title||'').slice(0,20)}">${e.index}</div>`).join('')}</div>
+      <div id="cmts"></div>
+      <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
+    document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; };
+    document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); };
+    document.getElementById('hint').textContent = (ENGINE==='go')
+      ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
+      : '复制的直链(/stream)粘到 IDM/迅雷 可保存为 MP4。点集号可单集操作。';
+    loadRelated(sid); loadComments(sid);
   }catch(e){ box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>错误: '+e.message; }
 }
 let lastUrl=''; let curTitle='';
 async function copyText(t){ try{ await navigator.clipboard.writeText(t); return true; }catch(e){ return false; } }
+
+// ---- 弹幕(本地维护, Go 引擎) ----
+let dmTimer=null, dmItems=[];
+function stopDanmaku(){ if(dmTimer){ clearTimeout(dmTimer); dmTimer=null; } const d=document.getElementById('dm'); if(d) d.innerHTML=''; }
+function startDanmaku(vid){
+  stopDanmaku(); if(ENGINE!=='go' || localStorage.hqdm==='0') return;
+  dmItems=[]; const v=document.getElementById('hgv');
+  get('/danmaku',{series_id:curId,vid}).then(r=>{ dmItems=(r.items||[]).sort((a,b)=>a.t-b.t); if(v) pump(); }).catch(()=>{});
+  function pump(){
+    const wrap=document.getElementById('dm'); if(!wrap||!v){ return; }
+    const now=v.currentTime, W=wrap.clientWidth||600;
+    let advanced=true;
+    while(advanced && dmItems.length){ advanced=false;
+      const it=dmItems[0];
+      if(it.t <= now+0.05){ dmItems.shift();
+        if(now - it.t < 1.5){ const s=document.createElement('span'); s.textContent=it.text; s.style.top=(6+Math.random()*80)+'%';
+          wrap.appendChild(s); const dur=9000+Math.random()*2000;
+          s.animate([{transform:`translateX(0)`},{transform:`translateX(-${W+s.offsetWidth+20}px)`}],{duration:dur,easing:'linear'}).onfinish=()=>s.remove(); }
+        advanced=true;
+      }
+    }
+    dmTimer=setTimeout(pump, 250);
+  }
+}
+// ---- 评论(本地维护, Go 引擎) ----
+async function loadComments(sid){
+  const host=document.getElementById('cmts'); if(!host||ENGINE!=='go'||!curEps.length) return;
+  try{
+    const r=await get('/comments',{series_id:sid,vid:curEps[0].vid});
+    if(!r.items||!r.items.length){ host.innerHTML='<div style="color:#666;font-size:12px;margin-top:10px">暂无评论</div>'; return; }
+    host.innerHTML = `<h3 style="margin:14px 0 2px;color:#ff6b35">评论 (${r.items.length})</h3>` + r.items.map(c=>`<div class="cm">
+      <img src="${c.avatar||''}" onerror="this.style.visibility='hidden'" referrerpolicy="no-referrer">
+      <div><div class="a">${c.author||'匿名'} · ${c.likes||0}👍${c.created?` · ${new Date(c.created*1000).toLocaleDateString()}`:''}${c.t?` · ${Math.floor(c.t/60)}:${String(Math.floor(c.t%60)).padStart(2,'0')}`:''}</div><div class="x">${(c.text||'').replace(/</g,'&lt;')}</div></div></div>`).join('');
+  }catch(e){ host.innerHTML=''; }
+}
+async function loadRelated(sid){
+  const host=document.getElementById('rel'); if(!host||ENGINE!=='go') { if(host) host.innerHTML=''; return; }
+  try{ const r=await get('/related',{series_id:sid}); const items=[...(r.items||[]), ...(r.seasons||[])];
+    host.innerHTML=''; items.slice(0,18).forEach(it=>{ const d=document.createElement('div'); d.className='card';
+      d.innerHTML=`<img class="cover" src="${it.cover?'/img?url='+encodeURIComponent(it.cover):''}" onerror="this.style.opacity=.15"><div class="info"><div class="t" style="font-size:12px">${it.title||''}</div></div>`;
+      d.onclick=()=>openSeries(it.series_id,it.title); host.appendChild(d); });
+    if(!items.length) host.innerHTML='<span style="color:#666">无</span>';
+  }catch(e){ host.innerHTML=''; }
+}
+
 async function playEp(idx){
   const p=document.getElementById('prog'); p.textContent='获取第'+idx+'集...';
+  document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel');
   try{
     const r=await get('/play',{series_id:curId,ep:String(idx)});
-    const u=r.episodes[0]?.url; lastUrl=u||'';
-    const stream=API+'/stream'+q({series_id:curId,ep:String(idx)});
-    // 内嵌播放器: /stream 服务端边解密边串流, 支持 Range 拖动; 不用下载整个文件
-    p.innerHTML = `<video id="hgv" controls autoplay playsinline preload="metadata" style="width:100%;max-height:52vh;background:#000;border-radius:8px;margin:6px 0" src="${stream}"></video>
-      <div>第${idx}集 · ` + (u?`<button onclick="copyOne()">📋 复制直链</button> &nbsp; `:'')
-      + `<a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button></div>`;
+    const ep=r.episodes[0]||{}; const u=ep.url; lastUrl=u||''; const vid=ep.vid||'';
+    const stream=API+'/stream'+q({series_id:curId,ep:String(idx),quality:QUALITY});
+    const local = ep.url_kind==='local_proxy';
+    // 内嵌播放器: /stream 服务端解密串流(Go 引擎=核心解密+Range 代理), 支持 Range 拖动; 弹幕叠加层
+    p.innerHTML = `<div id="player"><video id="hgv" controls autoplay playsinline preload="metadata" src="${stream}"></video><div id="dm"></div></div>
+      <div>第${idx}集 · ${ep.definition||QUALITY}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
+      + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button></div>`;
     const v=document.getElementById('hgv');
-    v.onerror=()=>{ p.insertAdjacentHTML('afterbegin','<div style="color:#f66">播放失败(可能仍在解密, 几秒后重试或点集号)</div>'); };
+    v.onerror=()=>{ p.insertAdjacentHTML('afterbegin','<div style="color:#f66">播放失败(核心可能仍在解析, 几秒后重试或点集号)</div>'); };
     v.onended=()=>{ if(curEps.length>idx) playEp(idx+1); };
-    // 下一集预热: 播放稳定后后台预取 ep+1(服务端解密缓存), 连播时秒开
     v.onplaying=()=>{ if(curEps.length>idx && !v.dataset.pf){ v.dataset.pf=1;
-      fetch(API+'/stream'+q({series_id:curId,ep:String(idx+1)}),{headers:{Range:'bytes=0-0'}}).catch(()=>{}); } };
+      fetch(API+'/stream'+q({series_id:curId,ep:String(idx+1),quality:QUALITY}),{headers:{Range:'bytes=0-0'}}).catch(()=>{}); } };
+    if(vid) startDanmaku(vid);
     // 登录状态下上报观看进度(同步到手机红果账号); 每30秒+暂停/结束时补报
     if(acct && acct.loggedIn){
       const rep=()=>fetch(API+`/desktop/account/progress${q({series_id:curId,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:encodeURIComponent(curTitle||'')})}`,{method:'POST'}).catch(()=>{});
@@ -216,17 +331,17 @@ function epNext(idx){ if(curEps.length>idx) playEp(idx+1); else alert('已经是
 async function copyOne(){
   if(!lastUrl) return;
   const ok=await copyText(lastUrl);
-  document.getElementById('prog').innerHTML += ok?' <span style="color:#9c9">已复制!</span>':' 复制失败';
+  document.getElementById('prog').insertAdjacentHTML('beforeend', ok?'<div style="color:#9c9">已复制!</div>':'<div>复制失败</div>');
 }
 async function copyLinks(){
   const rng=document.getElementById('rng').value.trim()||'all';
   const p=document.getElementById('prog'); p.textContent='获取直链中...';
   try{
     const r=await get('/play',{series_id:curId,ep:rng});
-    const lines=r.episodes.filter(e=>e.url).map(e=>e.url);
+    const lines=r.episodes.filter(e=>e.url||e.stream_url).map(e=>e.url||API+e.stream_url);
     if(!lines.length){ p.textContent='无可用直链'; return; }
     const ok=await copyText(lines.join('\n'));
-    p.innerHTML = ok ? `<span style="color:#9c9">已复制 ${lines.length} 条直链</span>，粘到 IDM/迅雷 批量下载(直链约6小时有效)`
+    p.innerHTML = ok ? `<span style="color:#9c9">已复制 ${lines.length} 条可播直链</span>，粘到 IDM/迅雷 批量下载${ENGINE==='go'?'(本机解密流, 服务运行期间有效)':'(直链约6小时有效)'}`
                      : '复制失败,手动全选复制: <textarea style="width:100%;height:90px">'+lines.join('\n')+'</textarea>';
   }catch(e){ p.textContent='错误: '+e.message; }
 }

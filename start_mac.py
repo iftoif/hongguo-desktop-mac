@@ -1,11 +1,17 @@
 # -*- coding: utf-8 -*-
-"""macOS 启动器: 起 unidbg 签名服务 + FastAPI 后端, 浏览器访问 http://127.0.0.1:8787/ui
+"""macOS 启动器: 拉起引擎 + FastAPI 后端, 浏览器访问 http://127.0.0.1:8787/ui
 
 与 Windows 版 desktop_bootstrap.py 的区别:
   - 不再走 Tauri 壳的 stdin/stdout 握手, 直接前台可用
   - java 可执行文件用 JAVA_HOME 或系统 java
   - /desktop/update/* 已无关(没有 exe), 忽略其失败
-用法: python3 start_mac.py [--port 8787] [--java /path/to/java]
+
+引擎(--engine / HONGGUO_ENGINE):
+  go (默认)   —— 本地维护: 拉起 bin/hongguotv-core(来自 aston314/hongguo-tv 的 Go 核心,
+                由 scripts/build-core.sh 构建或从 Releases 下载), 监听 127.0.0.1:8797。
+                签名/解密/Range/账号/弹幕都在核心里, 不需要 Java。端口上已有健康核心时直接复用。
+  unidbg      —— 旧路径: unidbg 签名 jar(需 JDK17+) + hongguo.py 直连实现。上游已删库, 仅作回退。
+用法: python3 start_mac.py [--port 8787] [--engine go|unidbg] [--core-port 8797] [--core-path PATH] [--java PATH]
 """
 import argparse
 import json
@@ -15,11 +21,14 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE / "backend"
 DATA = HERE / "data"
+
+DEFAULT_CORE_PORT = 8797
 
 
 def find_java():
@@ -36,6 +45,7 @@ def find_java():
                 "jre/Contents/Home/bin/java"):
         cands.extend(str(p) for p in sorted(here.glob(pat)))
     cands.extend(sorted(Path.home().glob("tools/jdk*/Contents/Home/bin/java")))
+    cands.extend(sorted(Path.home().glob("tools/jdk*/bin/java")))
     sys_java = shutil.which("java")
     if sys_java:
         cands.append(sys_java)
@@ -51,10 +61,6 @@ def find_java():
                 return cand
         except Exception:
             continue
-    return None
-
-
-def signer_port_ready_probe(port, timeout=2.0):
     return None
 
 
@@ -85,88 +91,187 @@ def wait_port_by_pid(pid, timeout=60):
     return None
 
 
+# ---------------------------------------------------------------- Go 核心
+
+def core_status(port, timeout=3):
+    """向核心要 /api/v1/status; 不可达/不是核心返回 None。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/status", timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            if data.get("ok") and data.get("service") == "hongguo-tv-core":
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def port_in_use(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def find_core(explicit=None):
+    """定位 hongguotv-core: --core-path > HONGGUO_CORE_PATH > bin/ > ../bin/ > ~/Documents/hongguo-fusion/bin/"""
+    cands = []
+    if explicit:
+        cands.append(Path(explicit))
+    if os.environ.get("HONGGUO_CORE_PATH"):
+        cands.append(Path(os.environ["HONGGUO_CORE_PATH"]))
+    name = "hongguotv-core"
+    cands += [HERE / "bin" / name, HERE.parent / "bin" / name,
+              Path.home() / "Documents" / "hongguo-fusion" / "bin" / name]
+    for c in cands:
+        if c.is_file() and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def build_core():
+    """没有现成二进制时, 用 scripts/build-core.sh 现场构建(需要 Go 工具链, 见脚本头注释)。"""
+    script = HERE / "scripts" / "build-core.sh"
+    if not script.is_file():
+        return False
+    print("[start] 未找到 hongguotv-core, 尝试本地构建 …")
+    r = subprocess.run(["bash", str(script)], cwd=str(HERE))
+    return r.returncode == 0 and (HERE / "bin" / "hongguotv-core").is_file()
+
+
+def start_core(port, explicit_path=None):
+    """返回 (Popen|None, 是否复用)。端口上已有健康核心时直接复用, 不重复起。"""
+    existing = core_status(port)
+    if existing:
+        print(f"[start] 复用已在运行的核心 {existing.get('version')} @ 127.0.0.1:{port}")
+        return None, True
+    if port_in_use(port):
+        print(f"[start] 端口 {port} 被占用但不是 hongguo-tv-core, 请换 --core-port")
+        sys.exit(1)
+    core = find_core(explicit_path)
+    if not core:
+        if not build_core():
+            print("[start] 找不到 hongguotv-core。请先运行 scripts/build-core.sh(需 Go 1.25+), "
+                  "或从 GitHub Releases 下载后放到 bin/, 或用 --core-path 指定。")
+            sys.exit(1)
+        core = find_core(explicit_path)
+        if not core:
+            print("[start] 构建后仍未找到 hongguotv-core")
+            sys.exit(1)
+    data_dir = DATA / "core"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log = open(DATA / "core.log", "ab")
+    proc = subprocess.Popen([str(core), "--port", str(port), "--data-dir", str(data_dir)],
+                            cwd=str(core.parent), stdin=subprocess.DEVNULL,
+                            stdout=log, stderr=subprocess.STDOUT)
+    print(f"[start] 核心 pid={proc.pid}, 等待就绪 …")
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        st = core_status(port)
+        if st:
+            print(f"[start] 核心就绪 {st.get('version')} @ http://127.0.0.1:{port}")
+            return proc, False
+        if proc.poll() is not None:
+            break
+        time.sleep(0.4)
+    proc.kill()
+    tail = ""
+    try:
+        tail = (DATA / "core.log").read_text(encoding="utf-8", errors="ignore")[-1500:]
+    except Exception:
+        pass
+    print("[start] 核心未能就绪; core.log 末尾:\n" + tail)
+    sys.exit(1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--engine", choices=["go", "unidbg"], default=os.environ.get("HONGGUO_ENGINE", "go"))
+    ap.add_argument("--core-port", type=int, default=int(os.environ.get("HONGGUO_CORE_PORT", DEFAULT_CORE_PORT)))
+    ap.add_argument("--core-path", default=None)
     ap.add_argument("--java", default=None)
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
     DATA.mkdir(exist_ok=True)
+    signer = core = None
 
-    # 1) 内容配置(设备身份) — 用随包 guest-config + bundled 设备身份合并
+    if args.engine == "go":
+        core, reused = start_core(args.core_port, args.core_path)
+        os.environ["HONGGUO_ENGINE"] = "go"
+        os.environ["HONGGUO_CORE_URL"] = f"http://127.0.0.1:{args.core_port}"
+        os.environ["HONGGUO_PUBLIC_BASE"] = f"http://127.0.0.1:{args.port}"
+        print(f"[start] 引擎 = Go 核心({'复用已有进程' if reused else '本次拉起'})")
+    else:
+        os.environ["HONGGUO_ENGINE"] = "unidbg"
+        print("[start] 引擎 = unidbg(旧签名链, 需 Java)")
+
+    # 1) 内容配置(设备身份) — hongguo.py 导入时要读它; unidbg 引擎还用 bundled 设备身份
     cfg_path = DATA / "content-config.json"
     cfg = json.loads((BACKEND / "guest-config.json").read_text(encoding="utf-8"))
-    # 合并 device-bundled 身份字段进 base_query
     try:
         dev = json.loads((BACKEND / "device-bundled.json").read_text(encoding="utf-8"))
         for k in ("device_id", "iid", "cdid", "channel", "openudid", "udid"):
             if dev.get(k):
                 cfg["base_query"][k] = dev[k]
-        # 设备池文件 devicepool 用的字段
-        (DATA / "device-bundled.json").write_text(json.dumps(dev, ensure_ascii=False, indent=1),
-                                                  encoding="utf-8")
+        (DATA / "device-bundled.json").write_text(json.dumps(dev, ensure_ascii=False, indent=1), encoding="utf-8")
     except FileNotFoundError:
         print("[start] 警告: 缺 device-bundled.json, 使用 guest-config 原样")
     cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.environ["HONGGUO_CONTENT_CONFIG"] = str(cfg_path)
 
-    # 2) 环境变量(对齐 Windows bootstrap 的关键项)
-    session_key = secrets.token_hex(32)
-    # 固定 key 落盘: web UI 需要输入 api_key; 本机文件, 权限 600
+    # 2) 环境变量(两种引擎共用: api_key 鉴权/限流、数据目录、下载目录)
     key_file = DATA / "session-key.txt"
-    if key_file.is_file():
-        session_key = key_file.read_text(encoding="utf-8").strip()
-        if len(session_key) != 64 or any(c not in "0123456789abcdef" for c in session_key):
-            session_key = secrets.token_hex(32)
-            key_file.write_text(session_key, encoding="utf-8")
-    else:
-        key_file.write_text(session_key, encoding="utf-8")
+    session_key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else ""
+    if len(session_key) != 64 or any(c not in "0123456789abcdef" for c in session_key):
+        session_key = secrets.token_hex(32)
+    key_file.write_text(session_key, encoding="utf-8")
     key_file.chmod(0o600)
     os.environ["HONGGUO_SESSION_API_KEY"] = session_key
-    os.environ["HONGGUO_CONTENT_CONFIG"] = str(cfg_path)
     os.environ["HONGGUO_BACKEND_DATA_DIR"] = str(DATA)
     os.environ["BIND_HOST"] = "127.0.0.1"
     os.environ["HONGGUO_STREAM_CACHE"] = str(DATA / "stream-cache")
+    os.environ["HONGGUO_DOWNLOAD_DIR"] = str(DATA / "downloads")
     os.environ["IMPERSONATE"] = ""
     os.environ["DEVICE_POOL_SIZE"] = "0"
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         os.environ.pop(name, None)
     os.environ.pop("SIGN_SERVER", None)
-
     os.makedirs(str(DATA / "stream-cache"), exist_ok=True)
+    os.makedirs(str(DATA / "downloads"), exist_ok=True)
 
-    # 3) 起 JVM 签名服务
-    java = args.java or find_java()
-    if not java:
-        print("[start] 找不到 java, 请装 JDK17+(brew install --cask temurin) 或 --java 指定")
-        sys.exit(1)
-    # 签名服务的 cwd 必须是 backend/sign: unidbg 以相对路径加载 ../capture 或 ./capture 的 so
-    sign_dir = BACKEND / "sign"
-    jar = sign_dir / "unidbg-sign.jar"
-    if not jar.is_file():
-        jar = BACKEND / "unidbg-sign.jar"
-        sign_dir = BACKEND
-    print(f"[start] java={java}")
-    signer = subprocess.Popen(
-        [java, "-Djava.net.preferIPv4Stack=true", "--add-opens", "java.base/java.lang=ALL-UNNAMED",
-         "-Xmx512m", "-cp", str(jar), "com.hongguo.sign.FqTrace", "serve", "0"],
-        cwd=str(sign_dir), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(f"[start] signer pid={signer.pid}, 等端口…")
-    signer_port = wait_port_by_pid(signer.pid, timeout=90)
-    if not signer_port:
-        signer.kill()
-        print("[start] 签名服务起不来; 见上")
-        sys.exit(1)
-    os.environ["SIGN_SERVER"] = f"http://127.0.0.1:{signer_port}"
-    print(f"[start] signer ok @ http://127.0.0.1:{signer_port}")
+    if args.engine == "unidbg":
+        # 3) 起 JVM 签名服务
+        java = args.java or find_java()
+        if not java:
+            print("[start] 找不到 java, 请装 JDK17+(brew install --cask temurin) 或 --java 指定")
+            sys.exit(1)
+        # 签名服务的 cwd 必须是 backend/sign: unidbg 以相对路径加载 ../capture 或 ./capture 的 so
+        sign_dir = BACKEND / "sign"
+        jar = sign_dir / "unidbg-sign.jar"
+        if not jar.is_file():
+            jar = BACKEND / "unidbg-sign.jar"
+            sign_dir = BACKEND
+        print(f"[start] java={java}")
+        signer = subprocess.Popen(
+            [java, "-Djava.net.preferIPv4Stack=true", "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+             "-Xmx512m", "-cp", str(jar), "com.hongguo.sign.FqTrace", "serve", "0"],
+            cwd=str(sign_dir), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(f"[start] signer pid={signer.pid}, 等端口…")
+        signer_port = wait_port_by_pid(signer.pid, timeout=90)
+        if not signer_port:
+            signer.kill()
+            print("[start] 签名服务起不来; 见上")
+            sys.exit(1)
+        os.environ["SIGN_SERVER"] = f"http://127.0.0.1:{signer_port}"
+        print(f"[start] signer ok @ http://127.0.0.1:{signer_port}")
 
     # 4) 起后端(uvicorn)
     sys.path.insert(0, str(BACKEND))
     os.chdir(BACKEND)
     import uvicorn
     import server  # noqa: E402
-    print(f"[start] API  @  http://127.0.0.1:{args.port}/ui")
+    print(f"[start] API  @  http://127.0.0.1:{args.port}/ui   (engine={args.engine})")
 
     # 5) 浏览器(上游 web UI 会自己处理 api_key 输入)
     if not args.no_browser:
@@ -177,12 +282,13 @@ def main():
     try:
         uvi.run()
     finally:
-        if signer.poll() is None:
-            signer.terminate()
-            try:
-                signer.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                signer.kill()
+        for p in (signer, core):
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
 
 
 if __name__ == "__main__":

@@ -268,6 +268,8 @@ def stats(request: Request):
     return {"uptime_s": up, **{k: _stats[k] for k in ("requests", "errors", "risk", "auth_fail")},
             "cache_backend": "redis" if SG._redis else "memory",
             "sign_backends": backends,
+            "engine": getattr(H, "ENGINE", "unidbg"),
+            "core": (H.health() if getattr(H, "ENGINE", "") == "go" and H.is_ready() else None),
             "download_tasks": len(H.manager().status())}
 
 
@@ -409,6 +411,8 @@ def api_search(q: str = Query(..., description="剧名"),
         raise HTTPException(400, "Invalid search query")
     try:
         return {"query": _q, "results": H.search(_q, max_items=limit)}
+    except getattr(H, "CoreError", ()) as e:      # 本地维护: Go 引擎错误 → 502, 不带旧签名链的诊断字段
+        raise HTTPException(502, f"search失败(go引擎): {e}")
     except Exception as e:
         raise HTTPException(500, {"code": "SEARCH_FAILED", "error_type": type(e).__name__,
                                   "safe_response": getattr(e, "safe_response", None),
@@ -423,9 +427,74 @@ def api_rank(board: str = "recommend", limit: int = 30):
     if board not in H.RANK_BOARDS:
         raise HTTPException(400, f"board必须是 {list(H.RANK_BOARDS)}")
     try:
-        return {"board": board, "name": H.RANK_NAMES.get(board), "items": H.rank(board, limit)}
+        return {"board": board, "name": H.RANK_NAMES.get(board), "engine": getattr(H, "ENGINE", "unidbg"),
+                "items": H.rank(board, limit)}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"rank失败(go引擎): {e}")
     except Exception as e:
         raise HTTPException(500, f"rank失败: {e}")
+
+
+@app.get("/rank/boards")
+def api_rank_boards():
+    """榜单下拉框数据源(本地维护): 按当前引擎返回可用榜单。"""
+    if getattr(H, "ENGINE", "") == "go":
+        return {"engine": "go", "boards": H.rank_boards()}
+    return {"engine": getattr(H, "ENGINE", "unidbg"), "boards": [{"id": k, "name": v} for k, v in H.RANK_NAMES.items()]}
+
+
+@app.get("/engine")
+def api_engine():
+    """本地维护: 当前引擎与核心健康(UI 角标/排障用)。"""
+    info = {"engine": getattr(H, "ENGINE", "unidbg"), "core_url": getattr(H, "CORE_URL", "")}
+    if info["engine"] == "go":
+        try:
+            st = H.health()
+            info.update({"core_ok": True, "core_version": st.get("version"), "core_started": st.get("started_at"),
+                         "capabilities": len(st.get("capabilities") or [])})
+        except Exception as e:
+            info.update({"core_ok": False, "core_error": str(e)[:200]})
+    return info
+
+
+@app.get("/danmaku")
+def api_danmaku(series_id: str, vid: str, start: int = 0, duration: int = 600000):
+    """本地维护(Go 引擎): 弹幕。offset 单位毫秒; 返回 t 为秒。"""
+    if getattr(H, "ENGINE", "") != "go":
+        raise HTTPException(404, "当前引擎不支持弹幕")
+    if not re.fullmatch(r"[0-9]{8,24}", str(series_id or "")) or not re.fullmatch(r"[0-9]{8,24}", str(vid or "")):
+        raise HTTPException(400, "Invalid id")
+    try:
+        return {"series_id": series_id, "vid": vid, "items": H.danmaku(series_id, vid, start, min(max(int(duration), 1000), 3600000))}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"danmaku失败(go引擎): {e}")
+
+
+@app.get("/comments")
+def api_comments(series_id: str, vid: str, cursor: str = Query("", max_length=400)):
+    """本地维护(Go 引擎): 剧评/评论。"""
+    if getattr(H, "ENGINE", "") != "go":
+        raise HTTPException(404, "当前引擎不支持评论")
+    if not re.fullmatch(r"[0-9]{8,24}", str(series_id or "")) or not re.fullmatch(r"[0-9]{8,24}", str(vid or "")):
+        raise HTTPException(400, "Invalid id")
+    try:
+        out = H.comments(series_id, vid, cursor)
+        return {"series_id": series_id, "vid": vid, **out}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"comments失败(go引擎): {e}")
+
+
+@app.get("/related")
+def api_related(series_id: str):
+    """本地维护(Go 引擎): 相关推荐(来自详情页 related)。"""
+    if getattr(H, "ENGINE", "") != "go":
+        raise HTTPException(404, "当前引擎不支持相关推荐")
+    if not re.fullmatch(r"[0-9]{8,24}", str(series_id or "")):
+        raise HTTPException(400, "Invalid series id")
+    try:
+        return {"series_id": series_id, "items": H.related(series_id)[:24], "seasons": H.seasons(series_id)[:12]}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"related失败(go引擎): {e}")
 
 
 @app.get("/latest")
@@ -437,12 +506,17 @@ def api_latest(genre: str = "short_play", only_today: bool = True, limit: int = 
     try:
         items = H.latest(genre, only_today=only_today, max_items=limit, refresh=refresh or no_cache)
         # 诚实标注模式
-        if genre == "short_play":
+        if getattr(H, "ENGINE", "") == "go":
+            mode = "今日上新(上新日历)" if only_today else "最新上架"
+        elif genre == "short_play":
             mode = "今日上新" if only_today else "最新上架"
         else:
             mode = "7天内上新·最新上架"
         return {"genre": genre, "name": H.GENRE_NAMES.get(genre), "mode": mode,
-                "only_today": only_today, "count": len(items), "items": items}
+                "only_today": only_today, "count": len(items), "items": items,
+                "engine": getattr(H, "ENGINE", "unidbg")}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"latest失败(go引擎): {e}")
     except Exception as e:
         raise HTTPException(500, f"latest失败: {e}")
 
@@ -491,7 +565,9 @@ def api_episodes(series_id: str):
         raise HTTPException(400, "Invalid series id")
     try:
         meta, eps = H.get_episodes(series_id)
-        return {"meta": meta, "episodes": eps}
+        return {"meta": meta, "episodes": eps, "engine": getattr(H, "ENGINE", "unidbg")}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"episodes失败(go引擎): {e}")
     except Exception as e:
         raise HTTPException(500, f"episodes失败: {e}")
 
@@ -526,19 +602,33 @@ def api_play(series_id: str, ep: str = "all"):
         want = set(parse_range(ep, len(eps)))
         sel = [e for e in eps if (e["index"] or 0) in want]
         stage = "video_model"
-        urls = H.get_video_urls([e["vid"] for e in sel])
+        if getattr(H, "ENGINE", "") == "go":
+            urls = H.get_video_urls([e["vid"] for e in sel], series_id=series_id)   # 直链确定性, 不逐集预解析
+        else:
+            urls = H.get_video_urls([e["vid"] for e in sel])
         out = []
+        go_engine = getattr(H, "ENGINE", "") == "go"
         for e in sel:
             info = urls.get(e["vid"], {})
+            # 本地维护(Go 引擎): 没有 CDN 密文直链, url 填本服务解密后的可播流; 前端按 url_kind 区分文案
+            local = info.get("url") if info.get("url_kind") == "local_proxy" else None
             out.append({"index": e["index"], "vid": e["vid"], "title": e["title"],
                         "duration": e["duration"],
                         # url 是 CDN 密文直链(CENC加密, 直接播放是花屏); 要可播用 stream_url(服务端已解密)
-                        "encrypted_url": info.get("url"), "backup": info.get("backup"),
+                        "encrypted_url": None if go_engine else info.get("url"),
+                        "url": local, "url_kind": info.get("url_kind") or "cdn_encrypted",
+                        "backup": info.get("backup"),
                         "size": info.get("size"), "definition": info.get("definition"),
                         "shape": info.get("shape"), "url_is_http": info.get("url_is_http"),
                         "stream_url": f"/stream?vid={e['vid']}"})
-        return {"series_id": series_id, "title": meta["title"],
-                "note": "encrypted_url 为CENC密文直链; 可播放用 stream_url(服务端纯离线解密)", "episodes": out}
+        if go_engine:
+            note = "Go 引擎: url/stream_url 为本机解密后的可播流(可用下载器另存为 MP4); 不暴露 CDN 密文直链"
+        else:
+            note = "encrypted_url 为CENC密文直链; 可播放用 stream_url(服务端纯离线解密)"
+        return {"series_id": series_id, "title": meta["title"], "note": note,
+                "engine": getattr(H, "ENGINE", "unidbg"), "episodes": out}
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"play失败(go引擎): {e}")
     except Exception as e:
         import traceback
         frames = [{"file": os.path.basename(f.filename), "line": f.lineno, "function": f.name}
@@ -580,12 +670,23 @@ def api_video_url(vid: str):
         raise HTTPException(500, f"video_url失败: {e}")
 
 
-@app.get("/stream")
-def api_stream(series_id: str = None, ep: str = "1", vid: str = None, quality: str = "best"):
+@app.api_route("/stream", methods=["GET", "HEAD"])
+def api_stream(series_id: str = None, ep: str = "1", vid: str = None, quality: str = "best", request: Request = None):
     """服务器代理串流单集 —— 已做【纯离线解密】, 客户端拿到的是可播 mp4(非密文)。
     用法: /stream?series_id=xxx&ep=1  或  /stream?vid=xxx  [&quality=1080p&api_key=...]
     首次会下载+解密并缓存(downloads/.stream_cache), 之后秒回; FileResponse 支持 Range 拖动。
-    注: <video> 标签无法带请求头, 用 ?api_key= 传密钥。"""
+    注: <video> 标签无法带请求头, 用 ?api_key= 传密钥。
+
+    本地维护(Go 引擎): 解密/Range 由 Go 核心完成, 这里只做反向代理(透传 Range/If-Range, 回 206/200)。
+    """
+    if getattr(H, "ENGINE", "") == "go":
+        try:
+            return H.stream_response(series_id=series_id, ep=ep, vid=vid, quality=quality,
+                                     request_headers=dict(request.headers) if request else {},
+                                     head_only=bool(request and request.method == "HEAD"))
+        except getattr(H, "CoreError", ()) as e:
+            code = 502 if "不可达" in str(e) else 404
+            raise HTTPException(code, f"stream失败(go引擎): {e}")
     try:
         fname = None
         if not vid:
@@ -873,11 +974,17 @@ def desktop_cache_prune():
 
 # ---- 本地维护: 红果账号同步（验证码登录 / 观看进度 / 收藏）----
 try:
+    if getattr(H, "ENGINE", "") == "go":
+        # Go 引擎: 账号/云同步走核心(不需要 unidbg 签名链), 路由路径与返回形状与旧版一致
+        import desktop_account_go as _hq_account_go
+        _hq_account_go.register(app)
+    else:
+        import desktop_account_api as _hq_account_api
+        _hq_account_api.register(app)
     import desktop_account_api as _hq_account_api
-    _hq_account_api.register(app)
     # 本地维护: 更新检测指向本分支自己的仓库（Tauri 自带的 updater 需要
     # 原作者私钥签名，我们用不了，所以走自己的检测 + 打开下载页）。
     _hq_account_api.register_update(app)
     _hq_account_api.register_update_download(app)
 except Exception as _hq_account_error:  # 账号同步不可用时不影响播放
-    print("[server] 账号同步未启用:", type(_hq_account_error).__name__)
+    print("[server] 账号同步未启用:", type(_hq_account_error).__name__, _hq_account_error)

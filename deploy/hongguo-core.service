@@ -1,0 +1,26 @@
+# hongguotv-core —— aston314/hongguo-tv 的 Go 核心(as a systemd service)
+# 安装: deploy/deploy-server.sh 会把本文件复制到 /etc/systemd/system/ 并 enable。
+# 只监听 127.0.0.1:8797; 对外一律经后端(FastAPI, 127.0.0.1:8787)和反向代理, 核心自身无鉴权, 勿改监听地址。
+[Unit]
+Description=hongguo-tv-core (红果短剧 Go 核心: 签名/解密/Range 媒体/账号同步)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aaron
+Group=aaron
+WorkingDirectory=/opt/hongguo
+ExecStart=/opt/hongguo/bin/hongguotv-core --port 8797 --data-dir /opt/hongguo/data/core
+Restart=on-failure
+RestartSec=3
+# 账号/设备身份在 data/core, 权限收紧
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/hongguo/data
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

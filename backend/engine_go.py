@@ -1,0 +1,751 @@
+# -*- coding: utf-8 -*-
+"""本地维护: Go 核心引擎适配器。
+
+把 aston314/hongguo-tv 的 Go 本地服务(core/cmd/hongguotv, 默认 127.0.0.1:8797)的
+/api/v1/* + /minireel-proxy/media/* 适配成 hongguo.py 的函数面(search/rank/latest/
+get_episodes/get_video_urls/manager/...), 这样 server.py、下载器等调用方不感知引擎切换。
+
+Go 核心负责: 设备注册、playback-v5 签名(纯 Go + goja 跑 resolver-js 规则)、CENC 解密、
+Range 媒体服务、账号(短信/扫码)、云端历史/收藏同步、弹幕/评论。
+本模块只做协议翻译 + 轻量 TTL 缓存, 不碰红果接口。
+"""
+import json
+import os
+import re
+import threading
+import time
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+
+ENGINE = "go"
+SIGN_SERVERS = []                  # Go 引擎不需要外部签名服务(签名在核心内)
+CORE_URL = (os.environ.get("HONGGUO_CORE_URL") or "http://127.0.0.1:8797").rstrip("/")
+TIMEOUT = float(os.environ.get("HONGGUO_CORE_TIMEOUT") or "90")
+STREAM_MODE = (os.environ.get("HONGGUO_STREAM_MODE") or "full").strip().lower()  # full|range
+PUBLIC_BASE = (os.environ.get("HONGGUO_PUBLIC_BASE") or "").rstrip("/")          # 给 /play 的直链用, 空=相对路径
+
+_session = requests.Session()
+_session.trust_env = False          # 不走系统代理, 核心就在本机回环
+
+_cache = {}
+_cache_lock = threading.Lock()
+_vid_index = {}                     # vid → series_id(核心 play/info 必须带 series_id)
+_vid_index_lock = threading.Lock()
+
+
+def _remember_vid(vid, series_id):
+    if vid and series_id:
+        with _vid_index_lock:
+            if len(_vid_index) > 20000:
+                _vid_index.clear()
+            _vid_index[str(vid)] = str(series_id)
+
+
+class CoreError(RuntimeError):
+    """Go 核心返回错误或不可达。"""
+
+
+class UpstreamResponseError(RuntimeError):
+    def __init__(self, response):
+        self.diagnostic = {"http_status": int(response.status_code), "body_bytes": len(response.content)}
+        super().__init__("Upstream did not return JSON")
+
+
+def _cache_get(key):
+    with _cache_lock:
+        hit = _cache.get(key)
+        if not hit:
+            return None
+        exp, val = hit
+        if exp < time.time():
+            _cache.pop(key, None)
+            return None
+        return val
+
+
+def _cache_set(key, val, ttl):
+    with _cache_lock:
+        if len(_cache) > 2000:
+            for k in list(_cache)[:500]:
+                _cache.pop(k, None)
+        _cache[key] = (time.time() + ttl, val)
+
+
+def _request(method, path, params=None, body=None, timeout=None, stream=False, headers=None) -> Any:
+    url = CORE_URL + path
+    try:
+        r = _session.request(method, url, params=params, json=body, timeout=timeout or TIMEOUT,
+                             stream=stream, headers=headers)
+    except requests.RequestException as e:
+        raise CoreError(f"Go 核心不可达 ({CORE_URL}): {e.__class__.__name__}")
+    if stream:
+        return r
+    if r.status_code >= 500 or (r.status_code == 404 and path.startswith("/minireel-proxy")):
+        raise CoreError(f"Go 核心 {r.status_code}: {r.text[:200]}")
+    try:
+        data = r.json()
+    except ValueError:
+        raise UpstreamResponseError(r)
+    if not data.get("ok"):
+        raise CoreError(str(data.get("error") or f"Go 核心 {r.status_code}"))
+    return data.get("data", {})
+
+
+def _get(path, params=None, timeout=None) -> Any:
+    return _request("GET", path, params=params, timeout=timeout)
+
+
+def _post(path, body=None, timeout=None) -> Any:
+    return _request("POST", path, body=body or {}, timeout=timeout)
+
+
+def health() -> Any:
+    """核心健康: /api/v1/status 的字段在顶层(没有 data 包装), 原样返回; 不可达抛 CoreError。"""
+    try:
+        r = _session.get(CORE_URL + "/api/v1/status", timeout=5)
+        data = r.json()
+    except (requests.RequestException, ValueError) as e:
+        raise CoreError(f"Go 核心不可达 ({CORE_URL}): {e.__class__.__name__}")
+    if not data.get("ok"):
+        raise CoreError(str(data.get("error") or f"Go 核心 {r.status_code}"))
+    return data
+
+
+def is_ready():
+    try:
+        health()
+        return True
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- 映射
+
+def _int(v, default=0):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
+
+
+def _drama(d, rank=None):
+    tags = [str(t) for t in (d.get("tags") or []) if t]
+    item = {
+        "series_id": str(d.get("series_id") or ""),
+        "title": d.get("title") or "",
+        "episode_cnt": _int(d.get("episode_count")),
+        "score": str(d.get("score") or ""),
+        "play_cnt": _int(d.get("play_count")),
+        "hot": d.get("heat") or d.get("rank_badge") or "",
+        "copyright": "",
+        # 封面优先用 byteimg 的 .image 回退地址(浏览器可直接显示); 签名 heic 原图留作备用
+        "cover": d.get("cover_fallback") or d.get("cover") or "",
+        "cover_heic": (d.get("cover") or "") if (d.get("cover") or "").startswith("http") else "",
+        "intro": (d.get("intro") or "")[:60],
+        "vid": str(d.get("vid") or ""),
+        "duration": 0,
+        "horiz_cover": "",
+        "cover_tags": tags[:3],
+        "content_type": str(d.get("content_type") or ""),
+        "publish_time": _int(d.get("publish_time")),
+        "today": False,
+        "status_tags": [str(t) for t in (d.get("status_tags") or [])],
+    }
+    if rank is not None:
+        item["rank"] = rank
+    return item
+
+
+def _is_today(ts):
+    if not ts:
+        return False
+    return time.strftime("%Y-%m-%d", time.gmtime(ts + 8 * 3600)) == time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
+
+
+def _page_items(data):
+    return list(data.get("items") or []), data
+
+
+# ---------------------------------------------------------------- 列表类接口
+
+def search(query, max_items=None):
+    """搜索短剧(走核心 /api/v1/search, 按页取到够数)。"""
+    q = (query or "").strip()
+    if not q:
+        return []
+    limit = int(max_items or 20)
+    key = ("search", q, limit)
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    out, offset, session = [], None, None
+    for _ in range(4):
+        params = {"q": q}
+        if offset is not None:
+            params["offset"] = offset
+        if session:
+            params["session_id"] = session
+        data = _get("/api/v1/search", params=params, timeout=60)
+        items, data = _page_items(data)
+        for d in items:
+            it = _drama(d)
+            if it["series_id"] and it["series_id"] not in {x["series_id"] for x in out}:
+                out.append(it)
+        session = data.get("session_id") or session
+        if not data.get("has_more") or not data.get("next_offset") or len(out) >= limit:
+            break
+        offset = data.get("next_offset")
+    out = out[:limit]
+    _cache_set(key, out, 300)
+    return out
+
+
+# 榜单: recommend=App 推荐榜(lists/rank), hot/new 走 App 列表, 其余走红果官网 SSR 榜
+RANK_BOARDS = {
+    "recommend": "ranklist_hot_sc",
+    "hot": "/rank/hot-drama",
+    "real": "/rank/hot-real-drama",
+    "comic": "/rank/hot-comic-drama",
+    "ai": "/rank/hot-ai-drama",
+    "new": "new",
+}
+RANK_NAMES = {
+    "recommend": "推荐榜", "hot": "热播榜", "new": "新剧榜",
+    "real": "真人剧榜", "comic": "漫剧榜", "ai": "AI剧榜",
+}
+
+
+def rank(board="recommend", limit=30):
+    limit = int(limit or 30)
+    key = ("rank", board, limit)
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    sel = RANK_BOARDS.get(board, board)
+    out = []
+    if sel in ("ranklist_hot_sc", "new"):
+        offset, session = None, None
+        for _ in range(4):
+            params = {}
+            if offset is not None:
+                params["offset"] = offset
+            if session:
+                params["session_id"] = session
+            data = _get("/api/v1/lists/rank" if sel == "ranklist_hot_sc" else "/api/v1/lists/new", params=params, timeout=60)
+            items, data = _page_items(data)
+            for d in items:
+                it = _drama(d)
+                if it["series_id"] and it["series_id"] not in {x["series_id"] for x in out}:
+                    out.append(it)
+            session = data.get("session_id") or session
+            if not data.get("has_more") or not data.get("next_offset") or len(out) >= limit:
+                break
+            offset = data.get("next_offset")
+    else:
+        data = _get("/api/v1/rank", params={"path": sel}, timeout=60)
+        items, _ = _page_items(data)
+        for d in items:
+            it = _drama(d)
+            if it["series_id"]:
+                out.append(it)
+    out = out[:limit]
+    for i, it in enumerate(out, 1):
+        it["rank"] = i
+    _cache_set(key, out, 1800)
+    return out
+
+
+def rank_boards():
+    return [{"id": k, "name": v} for k, v in RANK_NAMES.items()]
+
+
+GENRES = {"short_play": ("default", "short_play"), "comic_series": ("comic_series", "comic_series"), "ai_series": ("ai_series", "ai_series")}
+GENRE_NAMES = {"short_play": "短剧", "comic_series": "漫剧", "ai_series": "AI短剧"}
+_GENRE_TAG = {"short_play": "1004", "comic_series": "1001", "ai_series": "1003"}
+
+
+def latest(genre="short_play", only_today=True, max_items=120, stop_ids=None, refresh=False):
+    """最新上架: 核心的「新剧」列表 + 上新日历里今天上线的剧(标 today)。
+
+    Go 核心没有旧版「今日上新」官方标签接口, 这里用上新日历(publish_time)判定今日;
+    三种体裁统一口径, 不再区分「7天内上新」。
+    """
+    if genre not in GENRES:
+        raise ValueError(f"genre必须是 {list(GENRES)}")
+    limit = int(max_items or 120)
+    key = ("latest", genre, limit, bool(refresh))
+    hit = _cache_get(key)
+    if hit is not None and not refresh:
+        return hit
+    tag = _GENRE_TAG.get(genre)
+    out, seen = [], set()
+
+    def _keep(d):
+        it = _drama(d)
+        if not it["series_id"] or it["series_id"] in seen:
+            return None
+        if tag and it["content_type"] and it["content_type"] != tag:
+            return None
+        seen.add(it["series_id"])
+        return it
+
+    # 1) 上新日历: 带 publish_time 的首发剧
+    offset = None
+    for _ in range(3):
+        params = {"offset": offset} if offset is not None else {}
+        data = _get("/api/v1/lists/calendar", params=params, timeout=60)
+        items, data = _page_items(data)
+        for d in items:
+            it = _keep(d)
+            if it is None:
+                continue
+            it["today"] = _is_today(it["publish_time"])
+            out.append(it)
+        if not data.get("has_more") or not data.get("next_offset") or len(out) >= limit:
+            break
+        offset = data.get("next_offset")
+    # 2) 新剧列表补足
+    if len(out) < limit:
+        offset, session = None, None
+        for _ in range(3):
+            params = {}
+            if offset is not None:
+                params["offset"] = offset
+            if session:
+                params["session_id"] = session
+            data = _get("/api/v1/lists/new", params=params, timeout=60)
+            items, data = _page_items(data)
+            for d in items:
+                it = _keep(d)
+                if it is not None:
+                    out.append(it)
+            session = data.get("session_id") or session
+            if not data.get("has_more") or not data.get("next_offset") or len(out) >= limit:
+                break
+            offset = data.get("next_offset")
+    if only_today:
+        todays = [x for x in out if x["today"]]
+        if todays:
+            out = todays
+    out = out[:limit]
+    _cache_set(key, out, 900)
+    return out
+
+
+def filters(genre="short_play"):
+    return []
+
+
+def browse(genre="short_play", theme=None, setting=None, background=None, sort="online_time",
+           gender=None, days=None, status=None, limit=60):
+    return latest(genre, only_today=False, max_items=limit)
+
+
+# ---------------------------------------------------------------- 剧集 / 播放
+
+def get_episodes(series_id):
+    sid = str(series_id)
+    if not re.fullmatch(r"[0-9]{8,24}", sid):
+        raise CoreError("Invalid series id")
+    key = ("episodes", sid)
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    d = _get("/api/v1/series/detail", params={"series_id": sid}, timeout=60)
+    eps = []
+    for e in (d.get("episodes") or []):
+        idx = _int(e.get("index"))
+        vid = str(e.get("video_id") or e.get("vid") or "")
+        if idx < 1 or not re.fullmatch(r"[0-9]{8,24}", vid):
+            continue
+        _remember_vid(vid, sid)
+        eps.append({"index": idx, "vid": vid, "title": (e.get("title") or f"第{idx}集")[:30],
+                    "duration": _int(e.get("duration")), "cover": e.get("cover") or "",
+                    "comment_count": 0, "digged_count": 0, "locked": bool(e.get("locked"))})
+    eps.sort(key=lambda x: x["index"])
+    if not eps:
+        # 详情页没给分集(极少见): 用 vid_list 兜底
+        for i, vid in enumerate(d.get("vid_list") or [], 1):
+            if re.fullmatch(r"[0-9]{8,24}", str(vid)):
+                _remember_vid(str(vid), sid)
+                eps.append({"index": i, "vid": str(vid), "title": f"第{i}集", "duration": 0,
+                            "cover": "", "comment_count": 0, "digged_count": 0, "locked": False})
+    status_text = "完结" if str(d.get("series_status")) == "1" else "连载中"
+    meta = {
+        "series_id": sid,
+        "title": d.get("title") or sid,
+        "intro": d.get("intro") or "",
+        "episode_cnt": _int(d.get("episode_count"), len(eps)),
+        "status": status_text,
+        "play_cnt": _int(d.get("play_count")),
+        "followed_cnt": 0,
+        "create_time": 0,
+        "cover": d.get("cover_fallback") or d.get("cover") or "",
+        "category": [str(t) for t in (d.get("tags") or [])],
+        "celebrities": [],
+        "score": str(d.get("score") or ""),
+        "season_index": _int(d.get("season_index")),
+        "is_multi_season": bool(d.get("is_multi_season")),
+        "engine": ENGINE,
+    }
+    result = (meta, eps)
+    _cache_set(key, result, 6 * 3600)
+    _cache_set(("detail_extra", sid), {"related": d.get("related") or [], "reviews": d.get("reviews") or [],
+                                       "seasons": d.get("seasons") or []}, 6 * 3600)
+    return result
+
+
+def get_episodes_batch(series_ids, batch_size=20):
+    out = {}
+    for sid in series_ids:
+        try:
+            meta, eps = get_episodes(sid)
+            out[str(sid)] = dict(meta, episodes=eps[:1], episode_cnt=len(eps))
+        except Exception:
+            pass
+    return out, []
+
+
+_QUALITY_MAP = {"": "1080P", "BEST": "1080P", "AUTO": "1080P", "MAX": "1080P"}
+
+
+def _quality(quality):
+    q = str(quality or "").strip().upper()
+    if q in _QUALITY_MAP:
+        return _QUALITY_MAP[q]
+    m = re.fullmatch(r"[1-9][0-9]{2,3}P", q)
+    return q if m else "1080P"
+
+
+def play_info(series_id, vid, quality="best", mode=None):
+    """解析单集: 返回核心的 PlayInfo(path 为核心媒体路径)。带 TTL 缓存。
+
+    核心要求 series_id(缺了会 502 PLAYBACK_PREPARE_FAILED); 没传时用 vid→series_id 索引兜底。
+    """
+    vid = str(vid)
+    sid = str(series_id or "") or _vid_index.get(vid, "")
+    if not sid:
+        raise CoreError("缺少 series_id(且该 vid 未在本次会话中解析过)")
+    q = _quality(quality)
+    mode = (mode or STREAM_MODE or "full").lower()
+    key = ("play", vid, q, mode)
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    params = {"series_id": sid, "vid": vid, "quality": q}
+    if mode == "range":
+        params["mode"] = "range"
+    try:
+        data = _get("/api/v1/play/info", params=params, timeout=180)
+    except CoreError:
+        # 核心偶发 playback_prepare 失败(设备会话刷新), 重试一次再放弃
+        time.sleep(1.5)
+        data = _get("/api/v1/play/info", params=params, timeout=180)
+    path = data.get("path")
+    if not path or not str(path).startswith("/minireel-proxy/media/"):
+        raise CoreError(f"核心未返回媒体路径: {json.dumps(data, ensure_ascii=False)[:200]}")
+    data = dict(data, path=path, url=CORE_URL + path, series_id=sid)
+    _cache_set(key, data, 3600 if mode == "full" else 600)
+    return data
+
+
+def play_path(series_id, vid, quality="best", mode=None):
+    return play_info(series_id, vid, quality, mode)["path"]
+
+
+def media_url(path):
+    return CORE_URL + path if str(path).startswith("/") else path
+
+
+def _vid_for(series_id, ep):
+    meta, eps = get_episodes(series_id)
+    idx = _int(ep, 1)
+    target = next((e for e in eps if e["index"] == idx), None)
+    if not target:
+        raise CoreError("集号不存在")
+    return target["vid"], meta, target
+
+
+def get_video_urls(vids, force=False, series_id=None):
+    """Go 引擎不暴露 CDN 密文直链; 这里给出本服务解密后的可播直链(/stream)。
+
+    直链是确定性的 /stream?series_id=&vid=&quality=(服务端按需让核心解析+解密), 所以不在这里
+    逐集预解析 —— 否则 ep=all 会触发整部剧下载。size 留 0, definition 标请求的清晰度。
+    """
+    base = PUBLIC_BASE or ""
+    sid = str(series_id or "")
+    out = {}
+    for v in vids:
+        v = str(v)
+        rsid = sid or _vid_index.get(v, "")
+        out[v] = {"url": f"{base}/stream?series_id={rsid}&vid={v}&quality=1080P" if rsid else f"{base}/stream?vid={v}&quality=1080P",
+                  "backup": None, "size": 0,
+                  "definition": "1080P", "shape": "", "url_is_http": True,
+                  "url_kind": "local_proxy", "codec": "bytevc1", "engine": ENGINE}
+    return out
+
+
+def video_model_tracks(model):
+    return []
+
+
+def get_video_tracks(vids, force=False, batch_size=5):
+    return {}
+
+
+def download_file(url, path):
+    """简单流式下载(下载器用)。"""
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    with _session.get(url, stream=True, timeout=TIMEOUT) as r:
+        r.raise_for_status()
+        with open(path, "wb") as f:
+            for chunk in r.iter_content(1 << 16):
+                if chunk:
+                    f.write(chunk)
+    return path
+
+
+# ---------------------------------------------------------------- /stream 反向代理
+
+_PASSTHROUGH_REQ = ("range", "if-range", "if-none-match", "if-modified-since")
+_PASSTHROUGH_RESP = ("content-type", "content-length", "content-range", "accept-ranges",
+                     "etag", "last-modified")
+
+
+def _open_media(path, headers):
+    hdrs = {k: v for k, v in headers.items() if k.lower() in _PASSTHROUGH_REQ}
+    return _session.get(media_url(path), headers=hdrs, stream=True, timeout=(10, 600))
+
+
+def stream_response(series_id=None, ep="1", vid=None, quality="best", request_headers=None, head_only=False):
+    """把核心的解密媒体流反向代理给浏览器: 透传 Range/If-Range, 回 206/200 与 Content-Range。
+
+    核心重启后旧媒体路径会 404: 清掉该集缓存重新解析一次, 再失败才报错。
+    """
+    from fastapi.responses import StreamingResponse, Response
+    from urllib.parse import quote
+
+    headers = {k: v for k, v in (request_headers or {}).items()}
+    title = None
+    if not vid:
+        vid, meta, _ = _vid_for(series_id, ep)
+        title = meta.get("title")
+    vid = str(vid)
+    if not re.fullmatch(r"[0-9]{8,24}", vid):
+        raise CoreError("Invalid media id")
+    info = play_info("", vid, quality)
+    r = _open_media(info["path"], headers)
+    if r.status_code == 404:
+        r.close()
+        with _cache_lock:
+            for k in [k for k in _cache if isinstance(k, tuple) and k and k[0] == "play" and k[1] == vid]:
+                _cache.pop(k, None)
+        info = play_info("", vid, quality)
+        r = _open_media(info["path"], headers)
+    if r.status_code >= 400 and r.status_code != 416:
+        body = r.content[:200]
+        r.close()
+        raise CoreError(f"核心媒体 {r.status_code}: {body.decode('utf-8', 'ignore')}")
+    resp_headers = {k: v for k, v in r.headers.items() if k.lower() in _PASSTHROUGH_RESP}
+    resp_headers.setdefault("Content-Type", "video/mp4")
+    resp_headers.setdefault("Accept-Ranges", "bytes")
+    resp_headers["Cache-Control"] = "private, max-age=3600"
+    if title:
+        fname = f"{sanitize(title)}_第{_int(ep, 1):03d}集.mp4"
+        resp_headers["Content-Disposition"] = f"inline; filename=\"{vid}.mp4\"; filename*=UTF-8''{quote(fname)}"
+    if head_only or r.status_code == 416:
+        r.close()
+        return Response(status_code=r.status_code, headers=resp_headers)
+
+    def body():
+        try:
+            for chunk in r.iter_content(256 * 1024):
+                if chunk:
+                    yield chunk
+        except requests.RequestException:
+            return
+        finally:
+            r.close()
+
+    return StreamingResponse(body(), status_code=r.status_code, headers=resp_headers)
+
+
+# ---------------------------------------------------------------- 弹幕 / 评论 / 相关
+
+def danmaku(series_id, vid, start_ms=0, duration_ms=600000):
+    d = _get("/api/v1/danmaku", params={"series_id": str(series_id), "vid": str(vid),
+                                        "start": int(start_ms), "duration": int(duration_ms)}, timeout=60)
+    return [{"id": str(x.get("comment_id") or ""), "text": x.get("text") or "",
+             "t": _int(x.get("offset_ms")) / 1000.0, "likes": _int(x.get("likes"))}
+            for x in (d.get("items") or [])]
+
+
+def comments(series_id, vid, cursor=""):
+    d = _get("/api/v1/comments", params={"series_id": str(series_id), "vid": str(vid), "cursor": cursor or ""}, timeout=60)
+    items = [{"id": str(x.get("comment_id") or ""), "text": x.get("text") or "", "author": x.get("author") or "",
+              "avatar": x.get("avatar") or "", "t": _int(x.get("offset_ms")) / 1000.0, "likes": _int(x.get("likes")),
+              "created": _int(x.get("created"))} for x in (d.get("items") or [])]
+    return {"items": items, "next_cursor": d.get("next_cursor") or d.get("nextCursor") or ""}
+
+
+def related(series_id):
+    extra = _cache_get(("detail_extra", str(series_id)))
+    if extra is None:
+        get_episodes(series_id)
+        extra = _cache_get(("detail_extra", str(series_id))) or {}
+    out = []
+    for d in extra.get("related") or []:
+        it = _drama(d)
+        if it["series_id"]:
+            out.append(it)
+    return out
+
+
+def seasons(series_id):
+    d = _get("/api/v1/series/seasons", params={"series_id": str(series_id)}, timeout=60)
+    return [_drama(x) for x in (d.get("items") or []) if x.get("series_id")]
+
+
+# ---------------------------------------------------------------- 下载到本机(MP4)
+
+def sanitize(name):
+    return re.sub(r'[\\/:*?"<>|]', "_", str(name or "")).strip()[:60] or "untitled"
+
+
+OUT_DIR = os.environ.get("HONGGUO_DOWNLOAD_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "downloads")
+
+_dm = None
+_dm_lock = threading.Lock()
+
+
+class DownloadManager:
+    """与旧 downloader.DownloadManager 同形的极简实现: 从核心拉已解密的 MP4 落盘。"""
+
+    def __init__(self, concurrency=3):
+        from concurrent.futures import ThreadPoolExecutor
+        self.pool = ThreadPoolExecutor(max_workers=max(1, int(concurrency)))
+        self.tasks = {}
+        self.lock = threading.Lock()
+
+    def submit(self, series_id, rng="all", ep_covers=False):
+        meta, eps = get_episodes(series_id)
+        total = len(eps)
+        want = set(parse_range(rng, total))
+        sel = [e for e in eps if e["index"] in want] or eps[:0]
+        tid = f"t{int(time.time() * 1000)}"
+        folder = os.path.join(OUT_DIR, sanitize(meta["title"]))
+        os.makedirs(folder, exist_ok=True)
+        task = {"id": tid, "series_id": str(series_id), "title": meta["title"], "state": "下载中",
+                "done": 0, "total": len(sel), "failed": 0, "folder": folder, "errors": []}
+        with self.lock:
+            self.tasks[tid] = task
+
+        def run_one(e):
+            try:
+                info = play_info(series_id, e["vid"], "1080P", "full")
+                dest = os.path.join(folder, f"第{e['index']:03d}集.mp4")
+                download_file(media_url(info["path"]), dest)
+                with self.lock:
+                    task["done"] += 1
+            except Exception as ex:
+                with self.lock:
+                    task["failed"] += 1
+                    task["errors"].append(f"第{e['index']}集: {ex}")
+
+        futures = [self.pool.submit(run_one, e) for e in sel]
+
+        def finish(_):
+            with self.lock:
+                task["state"] = "完成" if not task["failed"] else ("完成(部分失败)" if task["done"] else "错误")
+
+        if futures:
+            futures[-1].add_done_callback(finish)
+        else:
+            task["state"] = "错误"
+        return tid
+
+    def status(self, task_id=None):
+        with self.lock:
+            if task_id:
+                t = self.tasks.get(str(task_id))
+                return dict(t) if t else {"state": "错误", "error": "任务不存在", "done": 0, "total": 0, "failed": 0}
+            return [dict(t) for t in self.tasks.values()]
+
+
+def parse_range(ep, total):
+    total = min(int(total or 0), 2000)
+    if not ep or ep == "all":
+        return list(range(1, total + 1))
+    m = re.match(r"(\d+)-(\d+)$", str(ep))
+    if m:
+        return list(range(int(m.group(1)), min(int(m.group(2)), total) + 1))
+    if str(ep).isdigit():
+        return [int(ep)]
+    return []
+
+
+def manager(concurrency=3):
+    global _dm
+    with _dm_lock:
+        if _dm is None:
+            _dm = DownloadManager(concurrency)
+        return _dm
+
+
+# ---------------------------------------------------------------- 账号/库(供 desktop_account_go 用)
+
+def account_status():
+    return _get("/api/v1/account", timeout=15)
+
+
+def account_post(action, body=None, timeout=120):
+    """POST /api/v1/account/<action> → (status, error)。
+
+    核心用 400 + {ok:false, error, data:当前status} 表达业务失败(验证码错误、要求上行短信验证等),
+    这里不抛异常, 把 status 和 error 一起交还给调用方判断。
+    """
+    try:
+        r = _session.post(CORE_URL + f"/api/v1/account/{action}", json=body or {}, timeout=timeout)
+    except requests.RequestException as e:
+        raise CoreError(f"Go 核心不可达 ({CORE_URL}): {e.__class__.__name__}")
+    try:
+        data = r.json()
+    except ValueError:
+        raise UpstreamResponseError(r)
+    status = data.get("data") or {}
+    if r.status_code >= 500 or (not data.get("ok") and not isinstance(status, dict)):
+        raise CoreError(str(data.get("error") or f"Go 核心 {r.status_code}"))
+    if not data.get("ok"):
+        return status, str(data.get("error") or f"Go 核心 {r.status_code}")
+    return status, None
+
+
+def library_snapshot():
+    return _get("/api/v1/library", timeout=30)
+
+
+def library_change(change):
+    """写本地库(进度/收藏/点赞)。核心要求 owner_id 与当前库一致(未登录为空串, 登录后为 uid)。"""
+    change = dict(change or {})
+    if "owner_id" not in change:
+        try:
+            change["owner_id"] = str(library_snapshot().get("owner_id") or "")
+        except CoreError:
+            change["owner_id"] = ""
+    return _post("/api/v1/library", body=change, timeout=30)
+
+
+# ---------------------------------------------------------------- 安装到 hongguo 模块
+
+def install(ns):
+    """把上面的实现装进 hongguo 模块命名空间(其它模块都是 `import hongguo as H` 后按属性调用)。"""
+    for name in ("search", "rank", "latest", "filters", "browse", "get_episodes", "get_episodes_batch",
+                 "get_video_urls", "get_video_tracks", "video_model_tracks", "download_file", "manager",
+                 "RANK_BOARDS", "RANK_NAMES", "GENRES", "GENRE_NAMES", "SIGN_SERVERS", "ENGINE", "CoreError",
+                 "play_info", "play_path", "media_url", "stream_response", "danmaku", "comments", "related",
+                 "seasons", "rank_boards", "health", "is_ready", "account_status", "account_post",
+                 "library_snapshot", "library_change"):
+        ns[name] = globals()[name]
+    ns["ENGINE"] = ENGINE

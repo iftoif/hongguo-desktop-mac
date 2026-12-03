@@ -1,0 +1,22 @@
+# 红果后端(FastAPI + Web UI) —— 复用 start_mac.py 的 go 引擎路径(--no-browser 下无 macOS 专属调用)
+# 监听 127.0.0.1:8787; 对外经 OpenResty(见 deploy/openresty-snippet.conf)并加鉴权。
+[Unit]
+Description=hongguo web backend (红果短剧 Web UI/API, Go 引擎)
+After=network-online.target hongguo-core.service
+Wants=network-online.target
+Requires=hongguo-core.service
+
+[Service]
+Type=simple
+User=aaron
+Group=aaron
+WorkingDirectory=/opt/hongguo/backend
+ExecStart=/opt/hongguo/venv/bin/python /opt/hongguo/start_mac.py --no-browser --port 8787 --engine go
+Restart=on-failure
+RestartSec=3
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

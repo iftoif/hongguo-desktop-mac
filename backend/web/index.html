@@ -252,7 +252,7 @@ const modal=document.getElementById('modal'), box=document.getElementById('box')
 modal.onclick = e => { if(e.target===modal) modal.style.display='none'; };
 let curEps=[], curId=null, curVid=null;
 async function openSeries(sid, title){
-  curId=sid; curTitle=title||''; stopDanmaku(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
+  curId=sid; curTitle=title||''; stopDanmaku(); dropPrefetch(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
     curEps = r.episodes; const m=r.meta;
@@ -350,21 +350,53 @@ function toggleFull(){
 }
 function markEp(idx){ document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel'); }
 
+// ---- 下一集预加载: 当前集起播几秒后, 用一个隐藏 <video preload=auto> 把下一集整段拉进浏览器缓冲 ----
+// 实测每集只有 ~9MB, 但服务端对"新 vid 的第一次 /stream"要 ~1s(核心解析+解密), 之后毫秒级;
+// 连播时直接把这个已缓冲好的元素换成正式播放器, 衔接不再有断档。
+let pfNext = null;   // {idx, el}
+function dropPrefetch(){ if(!pfNext) return; try{ pfNext.el.removeAttribute('src'); pfNext.el.load(); pfNext.el.remove(); }catch(e){} pfNext = null; }
+function prefetchNext(idx){
+  if(pfNext && pfNext.idx === idx) return;
+  dropPrefetch();
+  const ep = curEps.find(e=>Number(e.index)===idx), host = document.getElementById('player'); if(!ep || !ep.vid || !host) return;
+  const el = document.createElement('video');
+  el.preload = 'auto'; el.muted = true; el.playsInline = true; el.controls = false; el.dataset.pf = '1';
+  el.style.cssText = 'position:absolute;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none';
+  el.src = API+'/stream'+q({series_id:curId, vid:ep.vid, quality:QUALITY});
+  host.appendChild(el); pfNext = {idx, el};
+}
+function adoptPrefetch(idx, old){   // 把预加载元素扶正: 保留已缓冲数据; 返回新的 active <video>
+  const el = pfNext.el; pfNext = null;
+  try{ el.pause(); el.muted = old.muted; el.controls = true; el.removeAttribute('style'); el.dataset.pf=''; el.dataset.adopted='1'; el.id = 'hgv';
+      old.id = ''; old.removeAttribute('src'); old.load(); old.replaceWith(el);
+      el.addEventListener('dblclick', toggleFull); return el;
+  }catch(e){ dropPrefetch(); return null; }
+}
+
 async function playEp(idx){
   const p=document.getElementById('prog'); if(!p) return;
-  const v=ensurePlayer(p); markEp(idx); pmsg('第'+idx+'集 · 解析中…');
+  let v=ensurePlayer(p); markEp(idx);
+  // 用户点的那一集正好是预加载过的 → 直接换元素; 否则丢弃预加载(用户跳集了)
+  if(pfNext && pfNext.idx === idx){ const nv = adoptPrefetch(idx, v); if(nv){ v = nv; videoEl = nv; } }
+  else dropPrefetch();
+  const preloaded = v.dataset && v.dataset.adopted === '1';
+  if(!preloaded) pmsg('第'+idx+'集 · 解析中…');
   try{
     const r=await get('/play',{series_id:curId,ep:String(idx)});
     const ep=r.episodes[0]||{}; const u=ep.url; lastUrl=u||''; const vid=ep.vid||'';
-    const stream=API+'/stream'+q({series_id:curId,ep:String(idx),quality:QUALITY});
+    const stream=API+'/stream'+q(vid?{series_id:curId,vid,quality:QUALITY}:{series_id:curId,ep:String(idx),quality:QUALITY});
     const local = ep.url_kind==='local_proxy';
     document.getElementById('pctl').innerHTML = `第${idx}集 · ${ep.definition||QUALITY}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
       + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="toggleFull()" title="全屏(连播保持全屏; 双击画面同样)">⛶ 全屏</button> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button>`;
-    v.src = stream;                      // 同一个 <video>, 只换源: 全屏/弹幕层都保留
-    v.play().catch(()=>{});
+    // 预加载过的下一集: src 已经是这一集(vid 形式), 不换源 → 已缓冲的数据直接可用
+    if(!(vid && v.src && v.src.includes('vid='+vid))){ delete v.dataset.adopted; delete v.dataset.pf; v.src = stream; }
+    v.play().catch(()=>{ v.muted = true; v.play().catch(()=>{}); });   // 极少数情况下未静音自动播放被拦: 宁可静音起播, 用户可在控制条取消
     v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); };
     v.onplaying=()=>{ pmsg(''); if(curEps.length>idx && !v.dataset.pf){ v.dataset.pf=1;
-      fetch(API+'/stream'+q({series_id:curId,ep:String(idx+1),quality:QUALITY}),{headers:{Range:'bytes=0-0'}}).catch(()=>{}); } };
+      // 起播 4 秒后开始预加载下一集(整集 ≈9MB, 局域网瞬间; 不与当前集争带宽)
+      setTimeout(()=>{ if(curEps.length>idx && curId) prefetchNext(idx+1); }, 4000);
+      // 用户快速拖到片尾时(4 秒还没到)也要来得及预加载
+      v.addEventListener('timeupdate', function nearEnd(){ if(!v.duration) return; if(v.duration - v.currentTime < 25){ v.removeEventListener('timeupdate', nearEnd); if(curEps.length>idx) prefetchNext(idx+1); } }); } };
     v.onended=()=>{ if(curEps.length>idx) playEp(idx+1); };
     curVid = vid || null; if(vid) startDanmaku(vid);
     // 登录状态下上报观看进度(同步到手机红果账号); 每30秒+暂停/结束时补报

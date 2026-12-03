@@ -33,8 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
-        serverURL = defaults.string(forKey: "serverURL").flatMap { $0.isEmpty ? nil : $0 }
-        // 支持 http://用户:密码@主机:端口 形式: 凭据取出来供 Basic Auth 用(不再弹框), 加载时去掉 userinfo
+        let storedAddress = defaults.string(forKey: "serverURL")
+        let normalizedAddress = storedAddress.flatMap { normalizeServerAddress($0) }
+        serverURL = normalizedAddress
         if let s = serverURL, let u = URL(string: s), var comps = URLComponents(url: u, resolvingAgainstBaseURL: false),
            let user = comps.user, !user.isEmpty {
             creds = URLCredential(user: user, password: comps.password ?? "", persistence: .forSession)
@@ -42,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             serverURL = comps.string
         }
         NSLog("[hg] launch serverURL=%@ haveCreds=%d", serverURL ?? "(local)", creds == nil ? 0 : 1)
+        // 自愈: 存的地址格式不规范(多了空格/少了 scheme)时, 把规范化后的(仍含凭据)写回去
+        if let raw = storedAddress, raw != (normalizedAddress ?? "") {
+            defaults.set(normalizedAddress ?? "", forKey: "serverURL")
+        }
         buildMenu()
 
         let cfg = WKWebViewConfiguration()
@@ -175,12 +180,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSWorkspace.shared.activateFileViewerSelecting([location])
     }
 
+    var failCount = 0
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         NSLog("[hg] fail provisional url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
+        failCount += 1
+        if let s = serverURL, failCount >= 3 {   // 服务器模式连不上: 别无限重载, 给出原因和改地址入口
+            web.loadHTMLString("<html><body style='background:#141414;color:#eee;font-family:-apple-system;padding:40px;font-size:16px;line-height:1.6'>连不上服务器 <b>\(s)</b><br><span style='color:#f88'>\(error.localizedDescription)</span><br><br>请检查服务器是否在线、局域网是否通; 菜单「红果短剧 → 服务器地址…」(⌘,) 可改地址, 留空则回到本机模式。</body></html>", baseURL: nil)
+            return
+        }
         // 本地服务刚重启时页面会短暂连不上: 1 秒后自动重载一次
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in if let s = self, s.web.url == nil { s.web.reload() } }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        failCount = 0
         NSLog("[hg] didFinish url=%@", webView.url?.absoluteString ?? "-")
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -214,8 +226,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let alert = NSAlert(); alert.messageText = "服务器地址"; alert.informativeText = "留空 = 本机服务(start.sh); 填 http://192.168.11.120:8788 则直连服务器(不拉本地服务)。\n可带凭据 http://用户:密码@192.168.11.120:8788, 这样 Basic Auth 不再弹框。重启后生效。"
         let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 22)); tf.stringValue = UserDefaults.standard.string(forKey: "serverURL") ?? ""; tf.placeholderString = "http://用户:密码@192.168.11.120:8788"
         alert.accessoryView = tf; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
-        if alert.runModal() == .alertFirstButtonReturn { UserDefaults.standard.set(tf.stringValue.trimmingCharacters(in: .whitespaces), forKey: "serverURL") }
+        if alert.runModal() == .alertFirstButtonReturn {
+            let input = tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input.isEmpty { UserDefaults.standard.set("", forKey: "serverURL"); return }   // 留空 = 本机模式
+            guard let norm = normalizeServerAddress(input), let u = URL(string: norm), u.host != nil else {
+                let bad = NSAlert(); bad.messageText = "地址看不懂"; bad.informativeText = "请填 http://主机:端口 (可写成 http://用户:密码@主机:端口), 不要有空格。"
+                bad.addButton(withTitle: "好"); bad.runModal(); return
+            }
+            UserDefaults.standard.set(norm, forKey: "serverURL")   // 记住: 下次启动直接用, 不用再填
+        }
     }
+}
+
+// 容错解析服务器地址: 去首尾空白; 取其中像 URL 的片段(用户可能在已填好的地址前又粘了一遍); 没 scheme 的补 http://
+func normalizeServerAddress(_ raw: String) -> String? {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return nil }
+    var candidate = s
+    if let r = s.range(of: #"https?://[^\s]+"#, options: .regularExpression) {
+        candidate = String(s[r])
+    } else if let last = s.split(whereSeparator: { $0.isWhitespace }).last {
+        candidate = "http://" + last
+    }
+    guard let u = URL(string: candidate), let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https", u.host != nil else { return nil }
+    return candidate
 }
 
 // ---- 启动 ----

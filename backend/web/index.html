@@ -106,13 +106,25 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
 });
 
 // ---- 账号(红果手机账号: 验证码登录/云端历史/收藏) ----
-let acct = {loggedIn:false};
+// acct = null(还没拿到状态) | {error} (状态接口失败: 不能当成"未登录", 否则用户以为登录丢了) | 状态对象
+let acct = null;
 async function acctRefresh(){
-  try{ acct = await get('/desktop/account/status',{}); }catch(e){ acct = {loggedIn:false}; }
+  let lastErr = '';
+  for(let i=0;i<3;i++){   // 刚启动时首个请求可能撞上 Basic Auth 弹框/服务重启, 重试而不是直接判未登录
+    try{ acct = await get('/desktop/account/status',{}); lastErr=''; break; }
+    catch(e){ lastErr = e.message||String(e); await new Promise(r=>setTimeout(r, 700+i*700)); }
+  }
+  if(lastErr) acct = {error:lastErr};
   renderAcct();
 }
 function renderAcct(){
   if(view!=='account') return;
+  if(acct===null){ sub.innerHTML = '<span style="color:#888">账号状态读取中…</span>'; grid.innerHTML=''; return; }
+  if(acct.error){
+    sub.innerHTML = `<span style="color:#c66">账号状态读取失败: ${acct.error}</span> <button onclick="acctRefresh()">重试</button>`;
+    grid.innerHTML = '<div style="color:#888;padding:20px">登录态保存在服务器上, 不会因为重开 App 丢失; 这里只是暂时连不上状态接口。</div>';
+    return;
+  }
   if(acct.loggedIn){
     sub.innerHTML = `<span style="color:#9c9">已登录: ${acct.userName||acct.mobile||acct.uid}</span>
       <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote()">↻ 云端历史/收藏</button>
@@ -202,7 +214,9 @@ function renderSub(){
     sub.innerHTML = `<input id="qq" placeholder="输入剧名" style="flex:1;min-width:200px"><button onclick="doSearch()">搜索</button>`;
     document.getElementById('qq').onkeydown = e => { if(e.key==='Enter') doSearch(); };
   } else if(view==='account'){
-    renderAcct();
+    // 每次 tab 都重新读状态: acct 只在登录/退出时更新过, 重开 App 后直接点进来会停在初始值(以前显示成"未登录")
+    if(acct===null || acct.error) renderAcct();
+    acctRefresh();
   } else if(view==='rank'){
     const sel=document.createElement('select'); sel.id='board';
     sub.innerHTML=''; sub.appendChild(sel); sub.insertAdjacentHTML('beforeend','<button onclick="doRank()">刷新</button><span id="bmode" style="color:#666"></span>');
@@ -395,6 +409,8 @@ async function doDownload(){
   }catch(e){ p.textContent='错误: '+e.message; }
 }
 renderSub();
+// 页面打开就在后台读一次账号状态(收藏按钮的可用态要用; 账号 tab 会再刷新)
+acctRefresh();
 </script>
 </body>
 </html>

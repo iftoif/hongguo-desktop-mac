@@ -31,7 +31,7 @@ fi
 echo "[app] codesign(ad-hoc) …"
 codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true
 echo "[app] ✅ $APP"
-echo "      双击打开; 菜单「红果短剧 → 服务器地址…」(⌘,) 可切到服务器模式(http://192.168.11.120:8788)"
+echo "      双击打开; 菜单「红果短剧 → 服务器地址…」(⌘,): 留空=本机服务, 填 http://用户:密码@192.168.11.120:8788=直连服务器(Basic Auth 不弹框)"
 
 if [ "${1:-}" = "--install" ]; then
   DEST="/Applications"; [ -w "$DEST" ] || DEST="$HOME/Applications"; mkdir -p "$DEST"

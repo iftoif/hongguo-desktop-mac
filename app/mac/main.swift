@@ -34,6 +34,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
         serverURL = defaults.string(forKey: "serverURL").flatMap { $0.isEmpty ? nil : $0 }
+        // 支持 http://用户:密码@主机:端口 形式: 凭据取出来供 Basic Auth 用(不再弹框), 加载时去掉 userinfo
+        if let s = serverURL, let u = URL(string: s), var comps = URLComponents(url: u, resolvingAgainstBaseURL: false),
+           let user = comps.user, !user.isEmpty {
+            creds = URLCredential(user: user, password: comps.password ?? "", persistence: .forSession)
+            comps.user = nil; comps.password = nil
+            serverURL = comps.string
+        }
+        NSLog("[hg] launch serverURL=%@ haveCreds=%d", serverURL ?? "(local)", creds == nil ? 0 : 1)
         buildMenu()
 
         let cfg = WKWebViewConfiguration()
@@ -58,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.activate(ignoringOtherApps: true)
 
         if let s = serverURL {
-            web.load(URLRequest(url: URL(string: s)!.appendingPathComponent("ui")))
+            web.load(URLRequest(url: URL(string: s)!.appendingPathComponent("ui")))  // 已去掉 userinfo
         } else if httpOk("\(localBase)/ui") {
             web.load(URLRequest(url: URL(string: "\(localBase)/ui")!))
         } else {
@@ -126,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let host = challenge.protectionSpace.host.lowercased()
         let remote = (serverURL.flatMap { URL(string: $0)?.host } ?? "").lowercased()
         let ours = host == "127.0.0.1" || host == "localhost" || host == "::1" || (remote != "" && host == remote)
+        NSLog("[hg] auth challenge host=%@ prevFail=%d haveCreds=%d", challenge.protectionSpace.host, challenge.previousFailureCount, creds == nil ? 0 : 1)
         guard ours else { completionHandler(.cancelAuthenticationChallenge, nil); return }
         if challenge.previousFailureCount > 0 { creds = nil }
         if challenge.previousFailureCount >= 3 { completionHandler(.cancelAuthenticationChallenge, nil); return }  // 连错 3 次不再弹
@@ -167,8 +176,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        NSLog("[hg] fail provisional url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
         // 本地服务刚重启时页面会短暂连不上: 1 秒后自动重载一次
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in if let s = self, s.web.url == nil { s.web.reload() } }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        NSLog("[hg] didFinish url=%@", webView.url?.absoluteString ?? "-")
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        NSLog("[hg] fail url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
     }
 
     // ---- 菜单 / 工具栏 ----
@@ -195,8 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     @objc func reload() { web.reload() }
     @objc func setServer() {
-        let alert = NSAlert(); alert.messageText = "服务器地址"; alert.informativeText = "留空 = 本机服务(start.sh); 填 http://192.168.11.120:8788 则直连服务器(不拉本地服务)。重启后生效。"
-        let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22)); tf.stringValue = serverURL ?? ""; tf.placeholderString = "http://192.168.11.120:8788"
+        let alert = NSAlert(); alert.messageText = "服务器地址"; alert.informativeText = "留空 = 本机服务(start.sh); 填 http://192.168.11.120:8788 则直连服务器(不拉本地服务)。\n可带凭据 http://用户:密码@192.168.11.120:8788, 这样 Basic Auth 不再弹框。重启后生效。"
+        let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 22)); tf.stringValue = UserDefaults.standard.string(forKey: "serverURL") ?? ""; tf.placeholderString = "http://用户:密码@192.168.11.120:8788"
         alert.accessoryView = tf; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn { UserDefaults.standard.set(tf.stringValue.trimmingCharacters(in: .whitespaces), forKey: "serverURL") }
     }

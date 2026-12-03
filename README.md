@@ -36,7 +36,7 @@ scripts/build-core.sh --linux   # 只重建核心; --linux 额外产出服务器
 - 本机服务没起时自动 `./start.sh 8787 --no-browser` 拉起（子进程，退出 App 时回收）；已起则直接加载。
 - `WKPreferences.isElementFullscreenEnabled = true`（默认 NO）—— 播放器的「全屏」按钮 / 双击画面走 Fullscreen API，弹幕一起全屏。
 - 「⬇️ 另存为」走 WKDownload 存到 `~/Downloads`；外站链接丢给默认浏览器。
-- 菜单「红果短剧 → 服务器地址…」(⌘,) 填 `http://192.168.11.120:8788` → 直连服务器（不拉本地服务），Basic Auth 弹框输入一次。
+- 菜单「红果短剧 → 服务器地址…」(⌘,) 填 `http://192.168.11.120:8788` → 直连服务器（不拉本地服务）；写成 `http://用户:密码@192.168.11.120:8788` 则 Basic Auth 不再弹框（凭据存在本机 defaults 里，加载时自动剥掉 userinfo）。留空 = 回到本机服务模式。
 - `--install` 额外复制到 `/Applications`（本地服务栈仍从本仓库运行；可用 `HONGGUO_HOME` 环境变量改仓库路径）。
 
 ```bash

@@ -82,6 +82,15 @@ async function get(path, p){ const r = await fetch(API+path+q(p)); if(!r.ok){ le
 localStorage.k && (document.getElementById('key').value = localStorage.k);
 document.getElementById('key').onchange = e => localStorage.k = e.target.value;
 
+// ---- 独立 App(WKWebView)内: 封面一律走 /img 代理 ----
+// 封面 CDN 对 WebKit 直连会回 401(触发"服务器需要登录"弹框)或 HEIC; 代理由后端拉取并转 JPEG。Chrome 里保持直连。
+if (/HongguoApp/.test(navigator.userAgent)) {
+  const fixImg = img => { const s = img.getAttribute('src') || ''; if (/^https?:\/\//.test(s) && !s.startsWith(API + '/img')) img.setAttribute('src', API + '/img?url=' + encodeURIComponent(s)); };
+  const scan = root => { if (!root || !root.querySelectorAll) return; if (root.tagName === 'IMG') fixImg(root); root.querySelectorAll('img').forEach(fixImg); };
+  new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(scan))).observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener('DOMContentLoaded', () => scan(document.body));
+}
+
 // ---- 引擎角标(Go 核心 / unidbg) ----
 let ENGINE='unidbg', QUALITY = localStorage.hqq || '1080P';
 (async()=>{ try{ const e=await get('/engine'); ENGINE=e.engine||'unidbg'; const el=document.getElementById('eng');

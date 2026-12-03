@@ -120,8 +120,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     // ---- 服务器模式: Basic Auth 挑战 → 弹框要一次, 会话内复用 ----
+    // 只对我们自己的服务器(127.0.0.1 / 配置的 serverURL 主机)弹框; 封面 CDN(douyinpic/byteimg 等)的 401 一律取消,
+    // 否则每张封面弹一个"服务器需要登录", 叠成一摞。
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let host = challenge.protectionSpace.host.lowercased()
+        let remote = (serverURL.flatMap { URL(string: $0)?.host } ?? "").lowercased()
+        let ours = host == "127.0.0.1" || host == "localhost" || host == "::1" || (remote != "" && host == remote)
+        guard ours else { completionHandler(.cancelAuthenticationChallenge, nil); return }
         if challenge.previousFailureCount > 0 { creds = nil }
+        if challenge.previousFailureCount >= 3 { completionHandler(.cancelAuthenticationChallenge, nil); return }  // 连错 3 次不再弹
         if let c = creds { completionHandler(.useCredential, c); return }
         let alert = NSAlert(); alert.messageText = "服务器需要登录"; alert.informativeText = challenge.protectionSpace.host
         alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消")

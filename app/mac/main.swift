@@ -50,6 +50,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         buildMenu()
         // 防 App Nap: 暂停时系统可能把网页/媒体进程挂起, 恢复播放后画面不刷新
         keepAwake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "播放器需随时响应恢复播放")
+        // WebKit 的元素全屏窗口(WebCoreFullScreenWindow / 顶部 NSToolbarFullScreenWindow)里, 绿色缩放按钮默认不退出全屏:
+        // 窗口成为 key 时把 缩放/关闭 按钮的 target 改成我们, 直接让页面退出全屏
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self = self, let w = n.object as? NSWindow else { return }
+            let name = w.className
+            guard name.contains("FullScreen") || name.contains("Fullscreen") else { return }
+            for bt in [NSWindow.ButtonType.zoomButton, .closeButton] {
+                if let b = w.standardWindowButton(bt) { b.target = self; b.action = #selector(self.exitFs(_:)); b.isEnabled = true }
+            }
+        }
 
         let cfg = WKWebViewConfiguration()
         cfg.preferences.isElementFullscreenEnabled = true                    // Fullscreen API(容器全屏; 默认 NO), macOS 12.3+
@@ -231,6 +241,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.mainMenu = main
     }
     @objc func reload() { web.reload() }
+    @objc func exitFs(_ sender: Any?) {   // 系统绿色/红色按钮 → 退出容器全屏
+        web.evaluateJavaScript("(()=>{try{const f=document.fullscreenElement||document.webkitFullscreenElement; if(!f) return; const r=(document.exitFullscreen||document.webkitExitFullscreen).call(document); r&&r.catch&&r.catch(()=>{});}catch(e){}})()", completionHandler: nil)
+    }
     @objc func toggleNativeFS() {
         let on = !UserDefaults.standard.bool(forKey: "nativeFS")
         UserDefaults.standard.set(on, forKey: "nativeFS")

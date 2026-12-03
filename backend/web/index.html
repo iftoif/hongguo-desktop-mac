@@ -45,6 +45,10 @@
   #player:fullscreen, #player:-webkit-full-screen { max-height:none; border-radius:0; margin:0; width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
   #player:fullscreen video, #player:-webkit-full-screen video { max-height:none; width:100%; height:100%; object-fit:contain; }
   #dm { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  /* 容器全屏时左上角给一个明确的退出按钮(Esc 之外的退路; 系统绿色按钮在 WebKit 全屏窗口里不可靠) */
+  #exitfs { display:none; }
+  #player:fullscreen #exitfs, #player:-webkit-full-screen #exitfs { display:block; position:absolute; left:12px; top:12px; z-index:5; width:36px; height:36px; border-radius:50%; border:1px solid rgba(255,255,255,.35); background:rgba(0,0,0,.55); color:#fff; font-size:18px; line-height:34px; text-align:center; cursor:pointer; opacity:.75; }
+  #player:fullscreen #exitfs:hover, #player:-webkit-full-screen #exitfs:hover { opacity:1; }
   #dm span { position:absolute; left:100%; white-space:nowrap; font-size:18px; font-weight:600; color:#fff;
     text-shadow:0 0 2px #000,0 1px 2px #000; will-change:transform; }
   .cm { border-top:1px solid #333; padding:8px 0; font-size:13px; display:flex; gap:10px; }
@@ -331,7 +335,7 @@ async function loadRelated(sid){
 let videoEl=null, playerEl=null;
 function ensurePlayer(p){
   if(videoEl && document.body.contains(videoEl)) return videoEl;
-  p.innerHTML = `<div id="player"><video id="hgv" controls playsinline preload="metadata"></video><div id="dm"></div>
+  p.innerHTML = `<div id="player"><video id="hgv" controls playsinline preload="metadata"></video><div id="dm"></div><button id="exitfs" title="退出全屏(Esc)" onclick="toggleFull()">⤢</button>
       <div id="pmsg" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#eee;font-size:14px"></div></div>
     <div id="pctl" style="margin:4px 0"></div><div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>`;
   videoEl=document.getElementById('hgv'); playerEl=document.getElementById('player');

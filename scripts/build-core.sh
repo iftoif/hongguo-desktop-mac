@@ -54,6 +54,13 @@ if [ -z "$SRC" ]; then
   git -C "$SRC" checkout -q FETCH_HEAD
 fi
 [ -f "$SRC/core/cmd/hongguotv/main.go" ] || { echo "[build-core] $SRC 不是 hongguo-tv 源码"; exit 1; }
+# fusion 补丁: patches/*.patch 逐个应用(已应用的跳过; 上游改了导致冲突的只告警)
+for p in "$HERE"/patches/*.patch; do
+  [ -f "$p" ] || continue
+  if git -C "$SRC" apply --check "$p" 2>/dev/null; then git -C "$SRC" apply "$p"; echo "[build-core] 应用补丁 $(basename "$p")"
+  elif git -C "$SRC" apply --check -R "$p" 2>/dev/null; then echo "[build-core] 补丁已在源码中: $(basename "$p")"
+  else echo "[build-core] ⚠ 补丁无法应用(上游可能已改, 需人工核对): $(basename "$p")"; fi
+done
 HEAD_SHA="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)"
 echo "[build-core] 源码 $SRC @ ${HEAD_SHA:0:12} (pinned ${PINNED_COMMIT:0:12})"
 

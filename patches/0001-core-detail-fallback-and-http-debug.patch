@@ -1,0 +1,155 @@
+diff --git a/core/cmd/hongguotv/main.go b/core/cmd/hongguotv/main.go
+index df08d48..6030310 100644
+--- a/core/cmd/hongguotv/main.go
++++ b/core/cmd/hongguotv/main.go
+@@ -315,6 +315,15 @@ func (s *server) seriesDetail(w http.ResponseWriter, r *http.Request) {
+ 		result, err = s.accounts.CreatorAlbumDetail(r.Context(), seriesID)
+ 	} else {
+ 		result, err = s.hongguo.SeriesDetail(r.Context(), seriesID)
++		if err != nil && !errors.Is(err, errAccountChanged) && !errors.Is(err, errSeriesDetailIdentity) && r.Context().Err() == nil {
++			// fusion: anonymous directory failed (empty upstream body) → registered App identity
++			web := result
++			if alt, altErr := s.seriesDetailRegistered(r.Context(), seriesID, web); altErr == nil {
++				result, err = alt, nil
++			} else if errors.Is(altErr, errAccountChanged) {
++				err = altErr
++			}
++		}
+ 	}
+ 	if errors.Is(err, errAccountChanged) {
+ 		writeError(w, http.StatusConflict, err.Error())
+diff --git a/core/cmd/hongguotv/passport_client.go b/core/cmd/hongguotv/passport_client.go
+index 9dbae28..fb08878 100644
+--- a/core/cmd/hongguotv/passport_client.go
++++ b/core/cmd/hongguotv/passport_client.go
+@@ -11,8 +11,10 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"log"
+ 	"net/http"
+ 	"net/url"
++	"os"
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
+@@ -150,6 +152,15 @@ func (c *passportClient) requestWithSignatureHeaders(ctx context.Context, path,
+ 	if err != nil || len(b) > 4<<20 {
+ 		return nil, errors.New("红果账号响应读取失败")
+ 	}
++	if os.Getenv("HONGGUO_DEBUG_HTTP") != "" { // fusion: 上游排障日志(状态/头/长度/前 200 字节)
++		preview := b
++		if len(preview) > 200 {
++			preview = preview[:200]
++		}
++		log.Printf("[hg-http] %s %s did=%s status=%d len=%d ct=%q logid=%q tag=%q server=%q body=%q",
++			method, path, c.session.DeviceID, resp.StatusCode, len(b), resp.Header.Get("Content-Type"),
++			resp.Header.Get("X-Tt-Logid"), resp.Header.Get("X-Tt-Trace-Tag"), resp.Header.Get("Server"), preview)
++	}
+ 	if len(b) == 0 {
+ 		return nil, errPassportEmptyResponse
+ 	}
+diff --git a/core/cmd/hongguotv/series_directory.go b/core/cmd/hongguotv/series_directory.go
+index 6a17ac5..6fc9063 100644
+--- a/core/cmd/hongguotv/series_directory.go
++++ b/core/cmd/hongguotv/series_directory.go
+@@ -47,19 +47,35 @@ func (c *hongguoClient) SeriesDetail(ctx context.Context, seriesID string) (Seri
+ 	}
+ 	// Public metadata uses an independent anonymous identity. Do not borrow
+ 	// account cookies or consume an identity belonging to playback resolution.
+-	client := newPassportClient(accountSession{DeviceID: miniReelRandomID(), InstallID: miniReelRandomID(), Cookies: map[string]string{}})
+-	client.base = c.apiBase
+-	client.http.Transport = c.httpClient.Transport
+-	payload, err := client.cloudJSON(ctx, "/novel/player/multi_video_detail/preload/v1", http.MethodPost, nil, map[string]any{
+-		"dr_scene": "preload", "series_id": seriesID,
+-		"biz_param": map[string]any{"detail_page_version": 0, "disable_digg_stat": false, "disable_video_relate_book": false, "need_all_video_definition": false, "need_mp4_align": false, "source": 7, "use_os_player": false, "use_server_dns": false},
+-	})
++	// fusion patch: some edge nodes answer HTTP 200 with an empty body when the
++	// one-shot anonymous identity is rejected (same transient as postSignedJSON);
++	// rotate the identity and retry instead of failing the whole detail lookup —
++	// the website now only embeds the first 3 episodes, so this path is primary.
++	var payload map[string]any
++	var err error
++	for attempt := 0; attempt < 2; attempt++ {
++		client := newPassportClient(accountSession{DeviceID: miniReelRandomID(), InstallID: miniReelRandomID(), Cookies: map[string]string{}})
++		client.base = c.apiBase
++		client.http.Transport = c.httpClient.Transport
++		payload, err = client.cloudJSON(ctx, "/novel/player/multi_video_detail/preload/v1", http.MethodPost, nil, map[string]any{
++			"dr_scene": "preload", "series_id": seriesID,
++			"biz_param": map[string]any{"detail_page_version": 0, "disable_digg_stat": false, "disable_video_relate_book": false, "need_all_video_definition": false, "need_mp4_align": false, "source": 7, "use_os_player": false, "use_server_dns": false},
++		})
++		if err == nil || !errors.Is(err, errPassportEmptyResponse) || attempt == 1 {
++			break
++		}
++		select {
++		case <-ctx.Done():
++			return SeriesDetailResult{}, ctx.Err()
++		case <-time.After(300 * time.Millisecond):
++		}
++	}
+ 	if err != nil {
+-		return SeriesDetailResult{}, err
++		return web, err // fusion: hand the website metadata to the caller's fallback
+ 	}
+ 	app, err := parseAppSeriesDirectory(payload, seriesID)
+ 	if err != nil {
+-		return SeriesDetailResult{}, err
++		return web, err
+ 	}
+ 	if webErr == nil {
+ 		// Preserve the website's score, actors and social sections. Only the
+diff --git a/core/cmd/hongguotv/series_directory_fusion.go b/core/cmd/hongguotv/series_directory_fusion.go
+new file mode 100644
+index 0000000..93c13f8
+--- /dev/null
++++ b/core/cmd/hongguotv/series_directory_fusion.go
+@@ -0,0 +1,49 @@
++package main
++
++import (
++	"context"
++	"net/http"
++)
++
++// fusion patch (hongguo-desktop-mac): the website detail page now embeds only
++// the first 3 episodes, and the one-shot anonymous identity receives an empty
++// body from multi_video_detail/preload — so resolve the episode directory with
++// the registered App identity instead (the same one search uses; it carries the
++// account session when logged in, exactly like the official app).
++func (s *server) seriesDetailRegistered(ctx context.Context, seriesID string, web SeriesDetailResult) (SeriesDetailResult, error) {
++	client, _, err := s.accounts.searchClient(ctx)
++	if err != nil {
++		return SeriesDetailResult{}, err
++	}
++	payload, err := client.cloudJSON(ctx, "/novel/player/multi_video_detail/preload/v1", http.MethodPost, nil, map[string]any{
++		"dr_scene": "preload", "series_id": seriesID,
++		"biz_param": map[string]any{"detail_page_version": 0, "disable_digg_stat": false, "disable_video_relate_book": false, "need_all_video_definition": false, "need_mp4_align": false, "source": 7, "use_os_player": false, "use_server_dns": false},
++	})
++	if err != nil {
++		return SeriesDetailResult{}, err
++	}
++	app, err := parseAppSeriesDirectory(payload, seriesID)
++	if err != nil {
++		return SeriesDetailResult{}, err
++	}
++	if web.SeriesID != "" {
++		// Keep the website's score, actors, reviews and related list; the App
++		// directory owns episode IDs and order (same merge as SeriesDetail).
++		web.Vid, web.VidList, web.Episodes = app.Vid, app.VidList, app.Episodes
++		web.EpisodeCount, web.AccessibleEpisodeCnt = app.EpisodeCount, app.AccessibleEpisodeCnt
++		if len(web.Actors) == 0 && len(app.Actors) > 0 {
++			web.Actors = app.Actors
++		}
++		if len(web.Tags) == 0 {
++			web.Tags = app.Tags
++		}
++		if web.ContentType == "" {
++			web.ContentType = app.ContentType
++		}
++		if web.VideoCategoryType == "" {
++			web.VideoCategoryType = app.VideoCategoryType
++		}
++		return web, nil
++	}
++	return app, nil
++}

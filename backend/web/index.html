@@ -41,6 +41,9 @@
   /* 播放器 + 弹幕 */
   #player { position:relative; background:#000; border-radius:8px; overflow:hidden; margin:6px 0; max-height:52vh; }
   #player video { display:block; width:100%; max-height:52vh; }
+  /* 容器全屏(含弹幕层): 视频铺满屏幕, 等比留黑边 */
+  #player:fullscreen, #player:-webkit-full-screen { max-height:none; border-radius:0; margin:0; width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
+  #player:fullscreen video, #player:-webkit-full-screen video { max-height:none; width:100%; height:100%; object-fit:contain; }
   #dm { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
   #dm span { position:absolute; left:100%; white-space:nowrap; font-size:18px; font-weight:600; color:#fff;
     text-shadow:0 0 2px #000,0 1px 2px #000; will-change:transform; }
@@ -227,7 +230,7 @@ const modal=document.getElementById('modal'), box=document.getElementById('box')
 modal.onclick = e => { if(e.target===modal) modal.style.display='none'; };
 let curEps=[], curId=null;
 async function openSeries(sid, title){
-  curId=sid; curTitle=title||''; stopDanmaku(); modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
+  curId=sid; curTitle=title||''; stopDanmaku(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
     curEps = r.episodes; const m=r.meta;
@@ -301,23 +304,46 @@ async function loadRelated(sid){
   }catch(e){ host.innerHTML=''; }
 }
 
+// ---- 播放器: <video> 节点常驻, 换集只改 src —— 全屏状态不会因为重建节点而退出 ----
+let videoEl=null, playerEl=null;
+function ensurePlayer(p){
+  if(videoEl && document.body.contains(videoEl)) return videoEl;
+  p.innerHTML = `<div id="player"><video id="hgv" controls playsinline preload="metadata"></video><div id="dm"></div>
+      <div id="pmsg" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#eee;font-size:14px"></div></div>
+    <div id="pctl" style="margin:4px 0"></div><div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>`;
+  videoEl=document.getElementById('hgv'); playerEl=document.getElementById('player');
+  videoEl.addEventListener('dblclick', toggleFull);     // 双击 = 容器全屏(弹幕一起全屏)
+  return videoEl;
+}
+function pmsg(t){ const m=document.getElementById('pmsg'); if(!m) return; if(!t){ m.style.display='none'; return; } m.textContent=t; m.style.display='flex'; }
+function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent=t; }
+function isFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+function toggleFull(){
+  try{
+    if(isFull()){ (document.exitFullscreen||document.webkitExitFullscreen).call(document); return; }
+    // 优先容器全屏(弹幕可见); 浏览器不让容器全屏时退回视频自身全屏
+    const req = playerEl.requestFullscreen || playerEl.webkitRequestFullscreen;
+    if(req) req.call(playerEl).catch?.(()=>{}); else if(videoEl.webkitEnterFullscreen) videoEl.webkitEnterFullscreen();
+  }catch(e){}
+}
+function markEp(idx){ document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel'); }
+
 async function playEp(idx){
-  const p=document.getElementById('prog'); p.textContent='获取第'+idx+'集...';
-  document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel');
+  const p=document.getElementById('prog'); if(!p) return;
+  const v=ensurePlayer(p); markEp(idx); pmsg('第'+idx+'集 · 解析中…');
   try{
     const r=await get('/play',{series_id:curId,ep:String(idx)});
     const ep=r.episodes[0]||{}; const u=ep.url; lastUrl=u||''; const vid=ep.vid||'';
     const stream=API+'/stream'+q({series_id:curId,ep:String(idx),quality:QUALITY});
     const local = ep.url_kind==='local_proxy';
-    // 内嵌播放器: /stream 服务端解密串流(Go 引擎=核心解密+Range 代理), 支持 Range 拖动; 弹幕叠加层
-    p.innerHTML = `<div id="player"><video id="hgv" controls autoplay playsinline preload="metadata" src="${stream}"></video><div id="dm"></div></div>
-      <div>第${idx}集 · ${ep.definition||QUALITY}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
-      + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button></div>`;
-    const v=document.getElementById('hgv');
-    v.onerror=()=>{ p.insertAdjacentHTML('afterbegin','<div style="color:#f66">播放失败(核心可能仍在解析, 几秒后重试或点集号)</div>'); };
-    v.onended=()=>{ if(curEps.length>idx) playEp(idx+1); };
-    v.onplaying=()=>{ if(curEps.length>idx && !v.dataset.pf){ v.dataset.pf=1;
+    document.getElementById('pctl').innerHTML = `第${idx}集 · ${ep.definition||QUALITY}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
+      + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="toggleFull()" title="全屏(连播保持全屏; 双击画面同样)">⛶ 全屏</button> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button>`;
+    v.src = stream;                      // 同一个 <video>, 只换源: 全屏/弹幕层都保留
+    v.play().catch(()=>{});
+    v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); };
+    v.onplaying=()=>{ pmsg(''); if(curEps.length>idx && !v.dataset.pf){ v.dataset.pf=1;
       fetch(API+'/stream'+q({series_id:curId,ep:String(idx+1),quality:QUALITY}),{headers:{Range:'bytes=0-0'}}).catch(()=>{}); } };
+    v.onended=()=>{ if(curEps.length>idx) playEp(idx+1); };
     if(vid) startDanmaku(vid);
     // 登录状态下上报观看进度(同步到手机红果账号); 每30秒+暂停/结束时补报
     if(acct && acct.loggedIn){
@@ -325,30 +351,31 @@ async function playEp(idx){
       v.ontimeupdate=()=>{ if(Math.floor(v.currentTime)%30===0) rep(); };
       v.onpause=rep; v.onended=()=>{ rep(); if(curEps.length>idx) playEp(idx+1); };
     }
-  }catch(e){ p.textContent='错误: '+e.message; }
+  }catch(e){ pmsg(''); pinfo('错误: '+e.message); }
 }
-function epNext(idx){ if(curEps.length>idx) playEp(idx+1); else alert('已经是最后一集'); }
+function epNext(idx){ if(curEps.length>idx) playEp(idx+1); else pinfo('已经是最后一集'); }
 async function copyOne(){
   if(!lastUrl) return;
   const ok=await copyText(lastUrl);
-  document.getElementById('prog').insertAdjacentHTML('beforeend', ok?'<div style="color:#9c9">已复制!</div>':'<div>复制失败</div>');
+  pinfo(ok?'已复制!':'复制失败');
 }
 async function copyLinks(){
   const rng=document.getElementById('rng').value.trim()||'all';
-  const p=document.getElementById('prog'); p.textContent='获取直链中...';
+  ensureInfo(); const p=document.getElementById('pinfo'); p.textContent='获取直链中...';
   try{
     const r=await get('/play',{series_id:curId,ep:rng});
     const lines=r.episodes.filter(e=>e.url||e.stream_url).map(e=>e.url||API+e.stream_url);
     if(!lines.length){ p.textContent='无可用直链'; return; }
     const ok=await copyText(lines.join('\n'));
-    p.innerHTML = ok ? `<span style="color:#9c9">已复制 ${lines.length} 条可播直链</span>，粘到 IDM/迅雷 批量下载${ENGINE==='go'?'(本机解密流, 服务运行期间有效)':'(直链约6小时有效)'}`
-                     : '复制失败,手动全选复制: <textarea style="width:100%;height:90px">'+lines.join('\n')+'</textarea>';
+    p.textContent = ok ? `已复制 ${lines.length} 条可播直链，粘到 IDM/迅雷 批量下载${ENGINE==='go'?'(本机解密流, 服务运行期间有效)':'(直链约6小时有效)'}`
+                     : '复制失败, 手动复制前 20 条: '+lines.slice(0,20).join('  ')+(lines.length>20?'  …':'');
   }catch(e){ p.textContent='错误: '+e.message; }
 }
+function ensureInfo(){ let i=document.getElementById('pinfo'); if(!i){ const pr=document.getElementById('prog'); pr.insertAdjacentHTML('beforeend','<div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>'); } }
 async function doDownload(){
   const rng=document.getElementById('rng').value.trim()||'all';
   const epcov=document.getElementById('epcov').checked;
-  const p=document.getElementById('prog'); p.textContent='提交下载任务...';
+  ensureInfo(); const p=document.getElementById('pinfo'); p.textContent='提交下载任务...';
   try{
     const r=await get('/download',{series_id:curId,ep:rng,ep_covers:epcov});
     const tid=r.task_id;

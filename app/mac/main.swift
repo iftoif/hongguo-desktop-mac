@@ -1,0 +1,203 @@
+// 红果短剧 · macOS 独立 App(WKWebView 壳)
+// 本地维护: 把自托管的 Web UI(backend/web/index.html) 装进原生窗口, 并负责拉起/回收本地服务栈。
+//
+// 启动流程: 读 defaults(可选 serverURL) → 若配置了远程服务器就直接加载它(不拉本地服务);
+//          否则检查 http://127.0.0.1:8787/ui, 不通就 spawn `start.sh 8787 --no-browser`(子进程, 退出时回收), 轮询到通再加载。
+// 全屏:    WKPreferences.isElementFullscreenEnabled = true —— 页面里的 Fullscreen API(播放器容器全屏, 弹幕一起全屏, 连播不退出)才可用。
+// 下载:    实现 WKDownloadDelegate, 把「另存为」的 mp4 存到 ~/Downloads。
+// 构建:    app/mac/build.sh(swiftc + codesign, 不需要 Xcode 工程)
+import AppKit
+import WebKit
+import Foundation
+
+let dyldPath = Bundle.main.executablePath ?? ""
+let appDir = URL(fileURLWithPath: dyldPath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()  // .app
+let repoDefault = ProcessInfo.processInfo.environment["HONGGUO_HOME"] ?? "\(NSHomeDirectory())/Documents/hongguo-fusion/own"
+let localBase = "http://127.0.0.1:8787"
+
+func httpOk(_ url: String, timeout: Double = 2) -> Bool {
+    guard let u = URL(string: url) else { return false }
+    let sem = DispatchSemaphore(value: 0)
+    var ok = false
+    var req = URLRequest(url: u); req.timeoutInterval = timeout
+    let t = URLSession.shared.dataTask(with: req) { _, resp, _ in ok = (resp as? HTTPURLResponse)?.statusCode ?? 0 < 500; sem.signal() }
+    t.resume(); _ = sem.wait(timeout: .now() + timeout + 1); return ok
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    var window: NSWindow!
+    var web: WKWebView!
+    var server: Process?
+    var serverURL: String?
+    var creds: URLCredential?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let defaults = UserDefaults.standard
+        serverURL = defaults.string(forKey: "serverURL").flatMap { $0.isEmpty ? nil : $0 }
+        buildMenu()
+
+        let cfg = WKWebViewConfiguration()
+        cfg.preferences.isElementFullscreenEnabled = true                    // Fullscreen API(容器全屏; 默认 NO), macOS 12.3+
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+        cfg.mediaTypesRequiringUserActionForPlayback = []                // 连播时自动起播下一集
+        cfg.websiteDataStore = .default()
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820), configuration: cfg)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15 HongguoApp/1.0"
+        web.autoresizingMask = [.width, .height]
+
+        window = NSWindow(contentRect: web.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = "红果短剧"
+        window.contentView = web
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let s = serverURL {
+            web.load(URLRequest(url: URL(string: s)!.appendingPathComponent("ui")))
+        } else if httpOk("\(localBase)/ui") {
+            web.load(URLRequest(url: URL(string: "\(localBase)/ui")!))
+        } else {
+            web.loadHTMLString("<html><body style='background:#141414;color:#eee;font-family:-apple-system;padding:40px;font-size:16px'>"
+                             + "正在启动本地服务(Go 核心 + API)… 首次构建可能需要一两分钟</body></html>", baseURL: nil)
+            startLocalServer()
+        }
+    }
+
+    // ---- 本地服务栈: ./start.sh 8787 --no-browser(它自己拉起/复用核心) ----
+    func startLocalServer() {
+        let repo = appDir.deletingLastPathComponent().path  // .app 与 start.sh 同目录时; 否则用默认仓库路径
+        let home = FileManager.default.fileExists(atPath: repo + "/start.sh") ? repo : repoDefault
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-lc", "cd '\(home)' && exec ./start.sh 8787 --no-browser"]
+        p.standardOutput = FileHandle(forWritingAtPath: home + "/data/app.log") ?? FileHandle.nullDevice
+        p.standardError = p.standardOutput
+        do { try p.run(); server = p } catch {
+            web.loadHTMLString("<html><body style='background:#141414;color:#f66;padding:40px'>启动失败: \(error)<br>仓库路径: \(home)</body></html>", baseURL: nil)
+            return
+        }
+        var tries = 0
+        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            tries += 1
+            if httpOk("\(localBase)/ui", timeout: 3) {
+                t.invalidate(); self.web.load(URLRequest(url: URL(string: "\(localBase)/ui")!))
+            } else if tries > 240 || !p.isRunning {
+                t.invalidate(); self.web.loadHTMLString("<html><body style='background:#141414;color:#f66;padding:40px'>本地服务未能启动, 看 \(home)/data/app.log 与 data/core.log</body></html>", baseURL: nil)
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let p = server, p.isRunning { p.terminate() }   // start.sh 收到 SIGTERM 后由 start_mac.py 回收核心(若非复用)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // ---- 导航: 外站链接丢给默认浏览器; 本地/服务器地址放行 ----
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if let scheme = url.scheme, scheme == "http" || scheme == "https" {
+            let host = url.host ?? ""
+            let remote = serverURL.flatMap { URL(string: $0)?.host } ?? nil
+            if host == "127.0.0.1" || host == "localhost" || (remote != nil && host == remote) {
+                // <a download> 「另存为」: 交给 WKDownload(存到 ~/Downloads)
+                decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow); return
+            }
+            NSWorkspace.shared.open(url); decisionHandler(.cancel); return
+        }
+        decisionHandler(.allow)
+    }
+
+    // 目标 _blank / window.open → 同一窗口打开(我们只开一扇)
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
+        return nil
+    }
+
+    // ---- 服务器模式: Basic Auth 挑战 → 弹框要一次, 会话内复用 ----
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if challenge.previousFailureCount > 0 { creds = nil }
+        if let c = creds { completionHandler(.useCredential, c); return }
+        let alert = NSAlert(); alert.messageText = "服务器需要登录"; alert.informativeText = challenge.protectionSpace.host
+        alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消")
+        alert.accessoryView = makeAuthForm()
+        if alert.runModal() == .alertFirstButtonReturn, let c = formCredential() { creds = c; completionHandler(.useCredential, c) } else { completionHandler(.cancelAuthenticationChallenge, nil) }
+    }
+    var userField: NSTextField!, passField: NSSecureTextField!
+    func makeAuthForm() -> NSView {
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 60))
+        userField = NSTextField(frame: NSRect(x: 60, y: 30, width: 180, height: 22)); userField.placeholderString = "用户名"
+        passField = NSSecureTextField(frame: NSRect(x: 60, y: 2, width: 180, height: 22))
+        let l1 = NSTextField(labelWithString: "用户名"); l1.frame = NSRect(x: 0, y: 33, width: 55, height: 16)
+        let l2 = NSTextField(labelWithString: "密码"); l2.frame = NSRect(x: 0, y: 5, width: 55, height: 16)
+        [userField, passField, l1, l2].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; v.addSubview($0) }
+        v.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true; v.heightAnchor.constraint(equalToConstant: 60).isActive = true
+        return v
+    }
+    func formCredential() -> URLCredential? {
+        let u = userField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !u.isEmpty else { return nil }
+        return URLCredential(user: u, password: passField.stringValue, persistence: .forSession)
+    }
+
+    // ---- 下载(另存为): 直接送 ~/Downloads ----
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        var name = suggestedFilename.isEmpty ? "hongguo.mp4" : suggestedFilename
+        if (name as NSString).pathExtension.isEmpty { name += ".mp4" }
+        let dest = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+        completionHandler(dest)
+    }
+    func download(_ download: WKDownload, didFinishDownloadingTo location: URL) {
+        // 下载完成: 在 Finder 里定位文件(替代已弃用的 NSUserNotification)
+        NSWorkspace.shared.activateFileViewerSelecting([location])
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // 本地服务刚重启时页面会短暂连不上: 1 秒后自动重载一次
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in if let s = self, s.web.url == nil { s.web.reload() } }
+    }
+
+    // ---- 菜单 / 工具栏 ----
+    func buildMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(); let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关于红果短剧", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "服务器地址…", action: #selector(setServer), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出红果短剧", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu; main.addItem(appItem)
+        let winItem = NSMenuItem(); let winMenu = NSMenu(title: "窗口")
+        winMenu.addItem(withTitle: "重新加载", action: #selector(reload), keyEquivalent: "r")
+        winMenu.addItem(withTitle: "全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winItem.submenu = winMenu; main.addItem(winItem)
+        let editItem = NSMenuItem(); let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu; main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+    @objc func reload() { web.reload() }
+    @objc func setServer() {
+        let alert = NSAlert(); alert.messageText = "服务器地址"; alert.informativeText = "留空 = 本机服务(start.sh); 填 http://192.168.11.120:8788 则直连服务器(不拉本地服务)。重启后生效。"
+        let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22)); tf.stringValue = serverURL ?? ""; tf.placeholderString = "http://192.168.11.120:8788"
+        alert.accessoryView = tf; alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn { UserDefaults.standard.set(tf.stringValue.trimmingCharacters(in: .whitespaces), forKey: "serverURL") }
+    }
+}
+
+// ---- 启动 ----
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

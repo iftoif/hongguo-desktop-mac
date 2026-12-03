@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+	<key>CFBundleExecutable</key><string>Hongguo</string>
+	<key>CFBundleIdentifier</key><string>local.aaronlu.hongguo</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>红果短剧</string>
+	<key>CFBundleDisplayName</key><string>红果短剧</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleIconFile</key><string>Icon</string>
+	<key>LSMinimumSystemVersion</key><string>12.3</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>个人自用。红果品牌与内容归字节跳动/权利方; 核心来自 aston314/hongguo-tv (GPL-3.0)。</string>
+	<!-- 本机 http://127.0.0.1 与局域网服务器地址(可选) -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key><true/>
+		<key>NSAllowsArbitraryLoads</key><true/>
+	</dict>
+</dict>
+</plist>

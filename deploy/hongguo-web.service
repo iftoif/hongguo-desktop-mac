@@ -14,6 +14,8 @@ WorkingDirectory=/opt/hongguo/backend
 ExecStart=/opt/hongguo/venv/bin/python /opt/hongguo/start_mac.py --no-browser --port 8787 --engine go
 Restart=on-failure
 RestartSec=3
+# 局域网经 OpenResty 进来的请求对后端算回环(共用一个限流桶), 放宽到 600/分钟
+Environment=RATE_PER_MIN=600
 UMask=0077
 PrivateTmp=true
 NoNewPrivileges=true

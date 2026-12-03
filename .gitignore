@@ -7,3 +7,4 @@ runtime/
 *.log
 bin/
 .DS_Store
+*.app/

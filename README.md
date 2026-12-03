@@ -29,6 +29,29 @@ scripts/build-core.sh --linux   # 只重建核心; --linux 额外产出服务器
 
 打开 `http://127.0.0.1:8787/ui` 即可用——本机回环客户端免 api_key（服务只绑 127.0.0.1；限流保留，非回环来源仍要求 key）。若 UI 的 api_key 框留有旧值请清空。
 
+### 独立 App（macOS）
+
+`app/mac/build.sh` 用 `swiftc` 把 `app/mac/main.swift` 编成原生 `红果短剧.app`（WKWebView 壳，放在仓库根目录，与 `start.sh` 同目录）。双击即开：
+
+- 本机服务没起时自动 `./start.sh 8787 --no-browser` 拉起（子进程，退出 App 时回收）；已起则直接加载。
+- `WKPreferences.isElementFullscreenEnabled = true`（默认 NO）—— 播放器的「全屏」按钮 / 双击画面走 Fullscreen API，弹幕一起全屏。
+- 「⬇️ 另存为」走 WKDownload 存到 `~/Downloads`；外站链接丢给默认浏览器。
+- 菜单「红果短剧 → 服务器地址…」(⌘,) 填 `http://192.168.11.120:8788` → 直连服务器（不拉本地服务），Basic Auth 弹框输入一次。
+- `--install` 额外复制到 `/Applications`（本地服务栈仍从本仓库运行；可用 `HONGGUO_HOME` 环境变量改仓库路径）。
+
+```bash
+app/mac/build.sh            # 产物: <仓库>/红果短剧.app
+app/mac/build.sh --install  # 另装一份到 /Applications
+```
+
+### 服务器（Linux, systemd）与局域网访问
+
+```bash
+deploy/deploy-server.sh --yes        # rsync 代码 + linux/amd64 核心 + venv + 两个 systemd 单元(hongguo-core / hongguo-web)
+```
+
+对外暴露用 `deploy/openresty-snippet.conf`（1Panel 的 OpenResty，conf.d 宿主路径 `/opt/1panel/www/conf.d/`）：独立 `server` 监听 8788，只放行家庭网段 + Basic Auth。**必须在代理层加鉴权**：后端只对回环来源免 api_key，经反代进来的请求对后端就是回环。不要把 8788 映射到公网。
+
 ### 清晰度 / 直链口径（重要）
 
 - **Go 引擎没有 CDN 密文直链**：`/play` 返回的 `url`/`stream_url` 都是本服务的 `/stream?series_id=&vid=&quality=`——服务端让核心解析+解密后串流，`<video>` 直接可播，粘到 IDM/迅雷 是可播 MP4。服务停了链接就失效。
@@ -46,6 +69,8 @@ start.sh                      # 入口(zsh)
 start_mac.py                  # 启动器: 定位/构建/复用核心, 起 uvicorn, 退出时收尾
 scripts/build-core.sh         # 构建 hongguotv-core(固定上游 commit; --linux 交叉编译)
 scripts/smoke.sh              # 冒烟测试
+app/mac/                      # macOS 独立 App 源码(main.swift/Info.plist/build.sh → 红果短剧.app, 不入库)
+deploy/                       # 服务器部署: systemd 单元 + deploy-server.sh + OpenResty 片段
 bin/                          # hongguotv-core(不入库), hongguotv-core-linux-amd64
 backend/engine_go.py          # Go 引擎适配器(本地维护)
 backend/desktop_account_go.py# 账号路由·Go 版(本地维护)

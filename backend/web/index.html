@@ -250,7 +250,7 @@ function cards(list){
 
 const modal=document.getElementById('modal'), box=document.getElementById('box');
 modal.onclick = e => { if(e.target===modal) modal.style.display='none'; };
-let curEps=[], curId=null;
+let curEps=[], curId=null, curVid=null;
 async function openSeries(sid, title){
   curId=sid; curTitle=title||''; stopDanmaku(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>加载中...';
   try{
@@ -272,7 +272,7 @@ async function openSeries(sid, title){
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; };
-    document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); };
+    document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
     document.getElementById('hint').textContent = (ENGINE==='go')
       ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
       : '复制的直链(/stream)粘到 IDM/迅雷 可保存为 MP4。点集号可单集操作。';
@@ -366,7 +366,7 @@ async function playEp(idx){
     v.onplaying=()=>{ pmsg(''); if(curEps.length>idx && !v.dataset.pf){ v.dataset.pf=1;
       fetch(API+'/stream'+q({series_id:curId,ep:String(idx+1),quality:QUALITY}),{headers:{Range:'bytes=0-0'}}).catch(()=>{}); } };
     v.onended=()=>{ if(curEps.length>idx) playEp(idx+1); };
-    if(vid) startDanmaku(vid);
+    curVid = vid || null; if(vid) startDanmaku(vid);
     // 登录状态下上报观看进度(同步到手机红果账号); 每30秒+暂停/结束时补报
     if(acct && acct.loggedIn){
       const rep=()=>fetch(API+`/desktop/account/progress${q({series_id:curId,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:encodeURIComponent(curTitle||'')})}`,{method:'POST'}).catch(()=>{});

@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         buildMenu()
         // 防 App Nap: 暂停时系统可能把网页/媒体进程挂起, 恢复播放后画面不刷新
-        _ = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "播放器需随时响应恢复播放")
+        keepAwake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "播放器需随时响应恢复播放")
 
         let cfg = WKWebViewConfiguration()
         cfg.preferences.isElementFullscreenEnabled = true                    // Fullscreen API(容器全屏; 默认 NO), macOS 12.3+
@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         if let p = server, p.isRunning { p.terminate() }   // start.sh 收到 SIGTERM 后由 start_mac.py 回收核心(若非复用)
+        if let a = keepAwake { ProcessInfo.processInfo.endActivity(a); keepAwake = nil }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -183,6 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     var failCount = 0
+    var keepAwake: NSObjectProtocol?   // beginActivity 的令牌必须持有, 否则 ARC 立刻释放 = 活动 assertion 立刻结束
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         NSLog("[hg] fail provisional url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
         failCount += 1

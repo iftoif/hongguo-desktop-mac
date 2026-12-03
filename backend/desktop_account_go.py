@@ -133,10 +133,27 @@ def register(app):
         if not status.get("logged_in"):
             return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
                     "favoritesOk": False, "error": "未登录"}
+        # 核心的 /account/sync 只是 signalSync(): 云端拉取在后台异步跑, 立刻读快照会拿到同步前的空库
+        # (表现为刚登录就"云端暂无历史/收藏")。这里等它跑完: 先等到 syncing 出现, 再等它离开 syncing。
+        import time as _time
         try:
             EG._post("/api/v1/account/sync", timeout=15)
         except EG.CoreError:
             pass
+        deadline = _time.monotonic() + 30
+        seen_syncing = False
+        while _time.monotonic() < deadline:
+            try:
+                st = (EG.account_status().get("sync") or {}).get("state") or ""
+            except EG.CoreError:
+                break
+            if st == "syncing":
+                seen_syncing = True
+            elif seen_syncing or st == "error" or st == "local":
+                break
+            elif not seen_syncing and _time.monotonic() > deadline - 27:
+                break  # 3s 内没进入 syncing: 认为没有待同步, 直接读快照
+            _time.sleep(1)
         try:
             snap = EG.library_snapshot()
         except EG.CoreError as e:

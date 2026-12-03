@@ -72,7 +72,7 @@ def register(app):
         except EG.CoreError as e:
             raise HTTPException(502, str(e))
 
-    @app.post("/desktop/account/send_code")
+    @app.api_route("/desktop/account/send_code", methods=["GET", "POST"])  # UI 用 GET+query, smoke 用 POST
     def desktop_account_send_code(mobile: str = Query(..., min_length=11, max_length=11)):
         mobile = mobile.strip()
         if not mobile.isdigit() or not mobile.startswith("1"):
@@ -88,7 +88,7 @@ def register(app):
         return {"sent": True, "hasTicket": False, "retryTime": int(st.get("retry_after") or 0),
                 "phase": st.get("phase")}
 
-    @app.post("/desktop/account/login")
+    @app.api_route("/desktop/account/login", methods=["GET", "POST"])  # UI 用 GET+query, smoke 用 POST
     def desktop_account_login(mobile: str = Query(..., min_length=11, max_length=11),
                               code: str = Query(..., min_length=4, max_length=8),
                               ticket: str = Query("", max_length=2000)):
@@ -118,7 +118,7 @@ def register(app):
             raise HTTPException(400, (status.get("error") or err or "登录失败"))
         return dict(view, mfaRequired=False)
 
-    @app.post("/desktop/account/logout")
+    @app.api_route("/desktop/account/logout", methods=["GET", "POST"])  # UI 用 GET+query, smoke 用 POST
     def desktop_account_logout():
         try:
             EG._post("/api/v1/account/logout", timeout=30)
@@ -188,7 +188,7 @@ def register(app):
             raise HTTPException(502, str(e) or "进度同步失败")
         return {"synced": True, "episode": ep}
 
-    @app.post("/desktop/account/favorite")
+    @app.api_route("/desktop/account/favorite", methods=["GET", "POST"])  # UI 用 GET+query
     def desktop_account_favorite(series_id: str = Query(...), favorite: bool = Query(...)):
         sid = _sid(series_id)
         try:

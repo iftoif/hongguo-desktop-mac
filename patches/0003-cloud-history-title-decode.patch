@@ -1,5 +1,5 @@
 diff --git a/core/cmd/hongguotv/cloud.go b/core/cmd/hongguotv/cloud.go
-index 7727cbc..e73d521 100644
+index 7727cbc..f871734 100644
 --- a/core/cmd/hongguotv/cloud.go
 +++ b/core/cmd/hongguotv/cloud.go
 @@ -11,6 +11,7 @@ import (
@@ -29,7 +29,22 @@ index 7727cbc..e73d521 100644
  				if seasonIndex > 0 {
  					e.Drama.SeasonIndex = seasonIndex
  				} else if e.Drama.SeasonIndex <= 0 {
-@@ -655,3 +659,16 @@ func (s *libraryStore) mergeCloud(remote []LibraryEntry, stamp int64) error {
+@@ -623,9 +627,13 @@ func (s *libraryStore) mergeCloud(remote []LibraryEntry, stamp int64) error {
+ 			indices[id] = i
+ 		}
+ 		e := &d.Entries[i]
+-		if (e.Drama.Title == "" || e.Drama.MetadataPending) && !r.Drama.MetadataPending {
++		// fusion: 本地旧条目的标题是百分号编码乱码(解码补丁之前同步进来的), 云端新快照里有正常标题 → 一并修正
++		if (e.Drama.Title == "" || e.Drama.MetadataPending || decodeCloudTitle(e.Drama.Title) != e.Drama.Title) && !r.Drama.MetadataPending {
+ 			e.Drama = cleanLibraryDrama(r.Drama)
+ 		}
++		if e.Drama.Cover == "" && r.Drama.Cover != "" {
++			e.Drama.Cover = r.Drama.Cover
++		}
+ 		if !pending["progress:"+id] && d.Cloud.Hidden["history:"+id] == 0 && r.LastPlayedAt > e.LastPlayedAt {
+ 			fav, like, videos := e.FavoriteAt, e.LikedAt, e.LikedVideos
+ 			*e = r
+@@ -655,3 +663,16 @@ func (s *libraryStore) mergeCloud(remote []LibraryEntry, stamp int64) error {
  	pruneLibraryEntries(&d)
  	return s.persistLocked(d)
  }

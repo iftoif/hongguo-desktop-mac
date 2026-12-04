@@ -22,7 +22,9 @@
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:14px; padding:16px; }
   .card { background:#1f1f1f; border-radius:8px; overflow:hidden; cursor:pointer; transition:.15s; }
   .card:hover { transform:translateY(-3px); outline:2px solid #ff6b35; }
-  .card .cover { width:100%; aspect-ratio:3/4; object-fit:cover; background:#333; }
+  .card { position:relative; }
+.card .ph { width:100%; aspect-ratio:3/4; display:flex; align-items:center; justify-content:center; background:linear-gradient(135deg,#2b2b36,#16161c); color:#8a8a99; font-size:30px; font-weight:700; }
+.card .cover { position:absolute; left:0; top:0; width:100%; aspect-ratio:3/4; object-fit:cover; background:#333; }
   .card .info { padding:8px; }
   .card .t { font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .card .m { font-size:12px; color:#999; margin-top:3px; }
@@ -192,7 +194,7 @@ async function acctRemote(more, force){
   if(aseq!==acctSeq || view!=='account') return;   // 期间切了页/又点了一次: 旧结果丢弃
   // #grid 本身是 auto-fill 网格: 片区必须用 grid-column:1/-1 占满整行, 内部再用自己的网格, 否则标题和卡片各占一个 150px 格子、卡片竖着叠成一列
   const card = h => `<div class="card" data-sid="${esc(h.seriesId)}" data-title="${esc(h.title||'')}">
-      <img class="cover" src="${esc(h.cover||'')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.opacity=.15">
+      <div class="ph">${esc((h.title||'?').slice(0,1))}</div><img class="cover" src="${esc(h.cover||'')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
       <div class="info"><div class="t" title="${esc(h.title||'')}">${esc(h.title||h.seriesId)}</div>${h.episode?`<div class="m">看到第 ${esc(h.episode)} 集${h.total?' / '+esc(h.total):''}</div>`:''}</div></div>`;
   let html='';
   grid.onclick = ev => { const c = ev.target.closest && ev.target.closest('.card[data-sid]'); if(c && c.dataset.sid) openSeries(c.dataset.sid, c.dataset.title); };   // 事件委托: 点卡片打开剧
@@ -251,7 +253,7 @@ function cards(list){
     const d=document.createElement('div'); d.className='card';
     const hot = it.hot || (it.play_cnt? (it.play_cnt/10000|0)+'万播放':'');
     const cv = it.cover ? '/img?url='+encodeURIComponent(it.cover) : '';
-    d.innerHTML = `<img class="cover" loading="lazy" src="${cv}" onerror="this.style.opacity=.15">
+    d.innerHTML = `<div class="ph">${esc((it.title||'?').slice(0,1))}</div><img class="cover" loading="lazy" src="${cv}" onerror="this.remove()">
       <div class="info"><div class="t">${it.rank?`<span class="rk">#${esc(it.rank)}</span>`:''}${esc(it.title||'')}${it.today?'<span class="badge">今日</span>':''}</div>
       <div class="m">${esc(it.episode_cnt||0)}集 ${it.score?'★'+esc(it.score):''} ${esc(hot)}</div></div>`;
     d.onclick = ()=>openSeries(it.series_id, it.title);

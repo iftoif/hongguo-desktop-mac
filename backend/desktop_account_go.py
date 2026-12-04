@@ -65,6 +65,62 @@ def _account(action, body=None):
         return None, str(e)
 
 
+def _library_view(snap, limit):
+    entries = snap.get("entries") or []
+
+    def _title(t):
+        # 云端个别历史条目的 book_name 是百分号编码的 UTF-8(显示成 %E4%B8%87… 乱码): 这里兜底解码
+        t = str(t or "")
+        if re.search(r"%[0-9A-Fa-f]{2}", t):
+            try:
+                from urllib.parse import unquote
+                u = unquote(t)
+                if u and u != t and not re.search(r"%[0-9A-Fa-f]{2}", u):
+                    return u
+            except Exception:
+                pass
+        return t
+
+    def _view(e):
+        d = e.get("drama") or {}
+        return {"seriesId": str(d.get("series_id") or e.get("series_id") or ""), "title": _title(d.get("title")),
+                "cover": d.get("cover_fallback") or d.get("cover") or "",
+                "episode": int(e.get("episode") or 0), "total": int(d.get("episode_count") or 0),
+                "position": int(e.get("position") or 0), "updatedAt": int(e.get("last_played_at") or 0)}
+
+    history = sorted([e for e in entries if e.get("last_played_at")],
+                     key=lambda x: int(x.get("last_played_at") or 0), reverse=True)
+    favorites = sorted([e for e in entries if e.get("favorite_at")],
+                       key=lambda x: int(x.get("favorite_at") or 0), reverse=True)
+    hist = [_view(e) for e in history[:limit]]
+    favs = [_view(e) for e in favorites[:limit]]
+
+    # 云端历史里个别条目没有封面/标题是编码乱码: 用详情目录补元数据(6h 缓存, 只补本页缺的, 并发拉)
+    need = [v for v in hist + favs if (not v["cover"] or not v["title"] or v["title"].startswith("%")) and v["seriesId"]]
+    if need:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _fill(v):
+            try:
+                meta, eps = EG.get_episodes(v["seriesId"])
+            except EG.CoreError:
+                return
+            if not v["cover"] and meta.get("cover"):
+                v["cover"] = meta["cover"]
+            if (not v["title"] or v["title"].startswith("%")) and meta.get("title"):
+                v["title"] = _title(meta["title"])
+            if not v["total"]:
+                v["total"] = len(eps)
+        try:
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                list(ex.map(_fill, need))
+        except Exception:
+            pass
+    return {"history": hist, "historyTotal": len(history), "favorites": favs,
+            "historyOk": True, "favoritesOk": True, "error": "",
+            "cloud": snap.get("cloud") or {}}
+
+
 def register(app):
     @app.get("/desktop/account/status")
     def desktop_account_status():
@@ -190,25 +246,6 @@ def register(app):
             return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
                     "favoritesOk": False, "error": str(e)}
         return _library_view(snap, limit)
-
-    def _library_view(snap, limit):
-        entries = snap.get("entries") or []
-
-        def _view(e):
-            d = e.get("drama") or {}
-            return {"seriesId": str(d.get("series_id") or e.get("series_id") or ""), "title": d.get("title") or "",
-                    "cover": d.get("cover_fallback") or d.get("cover") or "",
-                    "episode": int(e.get("episode") or 0), "total": int(d.get("episode_count") or 0),
-                    "position": int(e.get("position") or 0), "updatedAt": int(e.get("last_played_at") or 0)}
-
-        history = sorted([e for e in entries if e.get("last_played_at")],
-                         key=lambda x: int(x.get("last_played_at") or 0), reverse=True)
-        favorites = sorted([e for e in entries if e.get("favorite_at")],
-                           key=lambda x: int(x.get("favorite_at") or 0), reverse=True)
-        return {"history": [_view(e) for e in history[:limit]], "historyTotal": len(history),
-                "favorites": [_view(e) for e in favorites[:limit]],
-                "historyOk": True, "favoritesOk": True, "error": "",
-                "cloud": snap.get("cloud") or {}}
 
     @app.post("/desktop/account/progress")
     def desktop_account_progress(series_id: str = Query(...), ep: int = Query(..., ge=1, le=10000),

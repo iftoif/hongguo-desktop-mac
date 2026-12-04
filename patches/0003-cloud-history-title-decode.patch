@@ -1,0 +1,72 @@
+diff --git a/core/cmd/hongguotv/cloud.go b/core/cmd/hongguotv/cloud.go
+index 7727cbc..e73d521 100644
+--- a/core/cmd/hongguotv/cloud.go
++++ b/core/cmd/hongguotv/cloud.go
+@@ -11,6 +11,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"time"
++	"unicode/utf8"
+ )
+ 
+ var errCloudMetadataIdentity = errors.New("云端详情身份不一致")
+@@ -375,7 +376,7 @@ func (c *passportClient) pullLibrary(ctx context.Context, uid string, local Libr
+ 			if asBool(r["is_delete"]) {
+ 				continue
+ 			}
+-			e := LibraryEntry{Drama: Drama{SeriesID: id, Title: asString(r["book_name"]), Cover: asString(r["thumb_url"]), EpisodeCount: asInt(r["episode_cnt"]), SeasonIndex: asInt(r["season_index"]), MultiSeason: asBool(r["is_multi_season"])}, VideoID: asString(r["vid"]), Episode: asInt(r["vid_index"]), Position: accountSeconds(r["current_play_position"]) / 1000, Duration: accountSeconds(r["duration"]) / 1000, LastPlayedAt: accountEpoch(r["read_timestamp_ms"])}
++			e := LibraryEntry{Drama: Drama{SeriesID: id, Title: decodeCloudTitle(asString(r["book_name"])), Cover: asString(r["thumb_url"]), EpisodeCount: asInt(r["episode_cnt"]), SeasonIndex: asInt(r["season_index"]), MultiSeason: asBool(r["is_multi_season"])}, VideoID: asString(r["vid"]), Episode: asInt(r["vid_index"]), Position: accountSeconds(r["current_play_position"]) / 1000, Duration: accountSeconds(r["duration"]) / 1000, LastPlayedAt: accountEpoch(r["read_timestamp_ms"])}
+ 			if e.Episode < 1 || e.Episode > 10000 || e.Position < 0 || e.Position > 86400 || e.LastPlayedAt <= 0 {
+ 				continue
+ 			}
+@@ -384,6 +385,9 @@ func (c *passportClient) pullLibrary(ctx context.Context, uid string, local Libr
+ 				if e.Drama.Title == "" {
+ 					e.Drama = old.Drama
+ 				}
++				if e.Drama.Cover == "" {
++					e.Drama.Cover = old.Drama.Cover // fusion: 云端历史没给封面时沿用本地已有的, 否则卡片是黑的
++				}
+ 				if seasonIndex > 0 {
+ 					e.Drama.SeasonIndex = seasonIndex
+ 				} else if e.Drama.SeasonIndex <= 0 {
+@@ -655,3 +659,16 @@ func (s *libraryStore) mergeCloud(remote []LibraryEntry, stamp int64) error {
+ 	pruneLibraryEntries(&d)
+ 	return s.persistLocked(d)
+ }
++
++// fusion: 部分云端历史条目的 book_name 是百分号编码的 UTF-8(形如 %E4%B8%87%E5%A6%96...),
++// 原样入库会让卡片标题显示成乱码。只有含 %XX 转义、且能解出非空合法 UTF-8 时才解码, 其余原样保留。
++func decodeCloudTitle(s string) string {
++	if !strings.Contains(s, "%") {
++		return s
++	}
++	d, err := url.PathUnescape(s)
++	if err != nil || d == "" || !utf8.ValidString(d) {
++		return s
++	}
++	return d
++}
+diff --git a/core/cmd/hongguotv/cloud_title_decode_test.go b/core/cmd/hongguotv/cloud_title_decode_test.go
+new file mode 100644
+index 0000000..577ea4d
+--- /dev/null
++++ b/core/cmd/hongguotv/cloud_title_decode_test.go
+@@ -0,0 +1,18 @@
++package main
++
++import "testing"
++
++func TestDecodeCloudTitle(t *testing.T) {
++	cases := map[string]string{
++		"%E4%B8%87%E5%A6%96%E5%9B%BE%E5%BD%95%E4%BC%A0%E7%AC%AC%E5%8D%81%E4%BA%94%E5%AD%A3": "万妖图录传第十五季",
++		"谁让这个文盲修仙的第七季":                                                                      "谁让这个文盲修仙的第七季",
++		"":                                                                                  "",
++		"100%好评":                                                                            "100%好评", // 孤立 % 不是转义: 原样保留
++		"%E4%B8%87%E5%A6%96%E5%9B%BE%E5%BD%95%FF": "%E4%B8%87%E5%A6%96%E5%9B%BE%E5%BD%95%FF", // 解出来不是合法 UTF-8: 原样保留
++	}
++	for in, want := range cases {
++		if got := decodeCloudTitle(in); got != want {
++			t.Errorf("decodeCloudTitle(%q) = %q, want %q", in, got, want)
++		}
++	}
++}

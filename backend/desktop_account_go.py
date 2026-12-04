@@ -72,7 +72,7 @@ def register(app):
         except EG.CoreError as e:
             raise HTTPException(502, str(e))
 
-    @app.api_route("/desktop/account/send_code", methods=["GET", "POST"])  # UI 用 GET+query, smoke 用 POST
+    @app.post("/desktop/account/send_code")   # 改状态的接口只收 POST: <img src> 这类跨站 GET 打不进来
     def desktop_account_send_code(mobile: str = Query(..., min_length=11, max_length=11)):
         mobile = mobile.strip()
         if not mobile.isdigit() or not mobile.startswith("1"):
@@ -91,7 +91,7 @@ def register(app):
         return {"sent": True, "hasTicket": False, "retryTime": int(st.get("retry_after") or 0),
                 "phase": st.get("phase")}
 
-    @app.api_route("/desktop/account/login", methods=["GET", "POST"])  # UI 用 GET+query, smoke 用 POST
+    @app.post("/desktop/account/login")
     def desktop_account_login(mobile: str = Query(..., min_length=11, max_length=11),
                               code: str = Query(..., min_length=4, max_length=8),
                               ticket: str = Query("", max_length=2000)):
@@ -101,6 +101,7 @@ def register(app):
             status = status or {}
             view = _session_view(status)
             if view["loggedIn"]:
+                EG.invalidate_owner_cache()
                 return dict(view, mfaRequired=False, loggedIn=True)
             # 短信还没到时核心回 ok=false+phase=mfa: 这不是失败, 仍要回 mfaRequired 让前端继续等
             mfa = _mfa_view(status)
@@ -121,14 +122,16 @@ def register(app):
                     "error": status.get("error") or "需安全验证: 按提示用本机发送一条短信"}
         if not view["loggedIn"]:
             raise HTTPException(400, (status.get("error") or err or "登录失败"))
+        EG.invalidate_owner_cache()      # 登录后 owner 变了
         return dict(view, mfaRequired=False)
 
-    @app.api_route("/desktop/account/logout", methods=["GET", "POST"])  # UI 用 GET+query, smoke 用 POST
+    @app.post("/desktop/account/logout")
     def desktop_account_logout():
         try:
             EG._post("/api/v1/account/logout", timeout=30)
         except EG.CoreError:
             pass
+        EG.invalidate_owner_cache()      # 退出后 owner 变了
         return {"loggedIn": False}
 
     @app.get("/desktop/account/remote")
@@ -141,9 +144,10 @@ def register(app):
         if not status.get("logged_in"):
             return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
                     "favoritesOk": False, "error": "未登录"}
-        # 已同步过且没有待传的, 不再触发/等待同步(以前每次打开账号页都要白等 3 秒)
+        # 已经同步完成过(有 last_sync)且没有待传、现在也没在同步 → 不再触发/等待(以前每次打开账号页都要白等 3 秒)
         _sync = status.get("sync") or {}
-        if str(_sync.get("state") or "idle") in ("idle", "synced") and not int(_sync.get("pending") or 0):
+        # (核心实际状态: 同步完成后回到 idle 并带 last_sync; 从没同步过时 last_sync 为空)
+        if str(_sync.get("state") or "") in ("idle", "synced") and _sync.get("last_sync") and not int(_sync.get("pending") or 0):
             try:
                 snap = EG.library_snapshot()
             except EG.CoreError as e:
@@ -226,7 +230,7 @@ def register(app):
             raise HTTPException(502, str(e) or "进度同步失败")
         return {"synced": True, "episode": ep}
 
-    @app.api_route("/desktop/account/favorite", methods=["GET", "POST"])  # UI 用 GET+query
+    @app.post("/desktop/account/favorite")
     def desktop_account_favorite(series_id: str = Query(...), favorite: bool = Query(...)):
         sid = _sid(series_id)
         try:

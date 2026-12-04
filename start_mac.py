@@ -208,6 +208,23 @@ def main():
     if port_in_use(args.port):
         print(f"[start] 端口 {args.port} 已被占用(是否已经开了一份? 或上一份没退干净); 本进程退出。")
         sys.exit(2)
+    # 子进程一旦拉起, 任何时刻收到 SIGTERM/SIGINT 都不能留孤儿: 现在就接管(不等到 uvicorn 装它的处理器)
+    def _cleanup_children():
+        for p in (signer, core):
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+    def _on_term(signum, frame):
+        _cleanup_children()
+        sys.exit(143)
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+        signal.signal(signal.SIGINT, _on_term)
+    except (ValueError, OSError):
+        pass
 
     if args.engine == "go":
         core, reused = start_core(args.core_port, args.core_path)
@@ -282,16 +299,6 @@ def main():
         print(f"[start] signer ok @ http://127.0.0.1:{signer_port}")
 
     # 4) 起后端(uvicorn)
-    # 子进程(core/signer)已经起了: 现在就接管 SIGTERM, 保证 uvicorn 装它的处理器之前收到信号也不会留下孤儿进程
-    def _early_term(signum, frame):
-        for p in (signer, core):
-            if p is not None and p.poll() is None:
-                p.terminate()
-        sys.exit(0)
-    try:
-        signal.signal(signal.SIGTERM, _early_term)
-    except (ValueError, OSError):
-        pass
     sys.path.insert(0, str(BACKEND))
     os.chdir(BACKEND)
     import uvicorn
@@ -307,13 +314,7 @@ def main():
     try:
         uvi.run()
     finally:
-        for p in (signer, core):
-            if p is not None and p.poll() is None:
-                p.terminate()
-                try:
-                    p.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+        _cleanup_children()   # uvicorn 正常退出(含它自己处理的 SIGTERM/SIGINT)后也要收掉子进程
 
 
 if __name__ == "__main__":

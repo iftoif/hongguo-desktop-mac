@@ -18,11 +18,12 @@ UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"
 SRC="${HONGGUO_TV_SRC:-}"
+USER_SRC="${HONGGUO_TV_SRC:+1}"   # 用户自己指定的源码目录(--src / 环境变量): 不做 pinned 对齐与清理
 WANT_LINUX=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --linux) WANT_LINUX=1 ;;
-    --src) SRC="$2"; shift ;;
+    --src) SRC="$2"; USER_SRC=1; shift ;;
     --out) OUT="$2"; shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -55,9 +56,10 @@ if [ -z "$SRC" ]; then
 fi
 [ -f "$SRC/core/cmd/hongguotv/main.go" ] || { echo "[build-core] $SRC 不是 hongguo-tv 源码"; exit 1; }
 # 托管的浅克隆: 对齐到 PINNED_COMMIT(改了 PINNED 再跑不能还编旧提交); 用户自己用 --src 指定的不动
-if [ -z "${HONGGUO_TV_SRC:-}" ] && [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$PINNED_COMMIT" ] && [ -d "$SRC/.git" ]; then
+if [ -z "$USER_SRC" ] && [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$PINNED_COMMIT" ] && [ -d "$SRC/.git" ]; then
   echo "[build-core] 源码不在 pinned 提交, 对齐 → ${PINNED_COMMIT:0:12}"
-  git -C "$SRC" fetch -q --depth 1 origin "$PINNED_COMMIT" && git -C "$SRC" checkout -q FETCH_HEAD && git -C "$SRC" clean -fdq
+  # -f: 上次跑打过的补丁会让工作区是脏的, 不加 -f 会 checkout 失败
+  git -C "$SRC" fetch -q --depth 1 origin "$PINNED_COMMIT" && git -C "$SRC" checkout -f -q FETCH_HEAD && git -C "$SRC" clean -fdq
 fi
 # fusion 补丁: patches/*.patch 逐个应用(已应用的跳过; 上游改了导致冲突的只告警)
 for p in "$HERE"/patches/*.patch; do

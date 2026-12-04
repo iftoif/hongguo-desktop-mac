@@ -46,12 +46,9 @@ class KeyStore:
         if self.ephemeral:
             return
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # 创建时就 0600: 不留"写完再 chmod"的可读窗口
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
-        try:
-            os.chmod(tmp, 0o600)                  # 密钥文件只给本用户读
-        except OSError:
-            pass
         os.replace(tmp, self.path)
 
     @staticmethod

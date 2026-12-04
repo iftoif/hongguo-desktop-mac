@@ -346,8 +346,9 @@ def filters(genre="short_play"):
 
 
 def browse(genre="short_play", theme=None, setting=None, background=None, sort="online_time",
-           gender=None, days=None, status=None, limit=60):
-    return latest(genre, only_today=False, max_items=limit)
+           gender=None, days=None, status=None, max_items=60, limit=None):
+    # 参数名与 hongguo.browse(max_items=) 保持一致(server.py 两种引擎共用一个调用)
+    return latest(genre, only_today=False, max_items=int(limit if limit is not None else max_items))
 
 
 # ---------------------------------------------------------------- 剧集 / 播放
@@ -442,12 +443,22 @@ def play_info(series_id, vid, quality="best", mode=None):
     if hit is not None:
         return hit
     with _cache_lock:                       # 同一集的并发首播请求(浏览器探测+播放+预加载)只解析一次
-        lk = _pf_locks.setdefault(key, threading.Lock())
-    with lk:
-        hit = _cache_get(key)
-        if hit is not None:
-            return hit
-        return _play_info_fetch(sid, vid, q, mode, key)
+        ent = _pf_locks.get(key)
+        if ent is None:
+            ent = _pf_locks[key] = [threading.Lock(), 0]   # [锁, 等待数]
+        ent[1] += 1
+    lk = ent[0]
+    try:
+        with lk:
+            hit = _cache_get(key)
+            if hit is not None:
+                return hit
+            return _play_info_fetch(sid, vid, q, mode, key)
+    finally:
+        with _cache_lock:                   # 没人等了就把锁条目删掉, 否则每个 vid 永久占一把锁
+            ent[1] -= 1
+            if ent[1] <= 0 and _pf_locks.get(key) is ent:
+                _pf_locks.pop(key, None)
 
 
 def _play_info_fetch(sid, vid, q, mode, key):
@@ -457,7 +468,7 @@ def _play_info_fetch(sid, vid, q, mode, key):
     try:
         data = _get("/api/v1/play/info", params=params, timeout=180)
     except CoreError as e:
-        if "不可达" in str(e) or "Read timed out" in str(e) or "timeout" in str(e).lower():
+        if "不可达" in str(e) or "timeout" in str(e).lower() or "timed out" in str(e).lower() or "deadline exceeded" in str(e).lower():
             raise   # 核心连不上/超时: 重试只会把 worker 再占 3 分钟
         # 核心偶发 playback_prepare 失败(设备会话刷新), 重试一次再放弃
         time.sleep(1.5)
@@ -755,6 +766,14 @@ def library_snapshot():
 
 
 _owner_cache = {"at": 0.0, "id": None}
+_owner_lock = threading.Lock()
+
+
+def invalidate_owner_cache():
+    """登录/退出后 owner 变了: 必须清缓存, 否则 60 秒内会带着旧 owner 写库被核心拒绝。"""
+    with _owner_lock:
+        _owner_cache["id"] = None
+        _owner_cache["at"] = 0.0
 
 
 def library_change(change):
@@ -762,13 +781,14 @@ def library_change(change):
     change = dict(change or {})
     if "owner_id" not in change:
         # 每 30 秒一次的进度上报都会走到这里; 不要每次都拉整库快照(几百条)只为拿 owner_id
-        if _owner_cache["id"] is None or time.time() - _owner_cache["at"] > 60:
-            try:
-                _owner_cache["id"] = str(library_snapshot().get("owner_id") or "")
-                _owner_cache["at"] = time.time()
-            except CoreError:
-                _owner_cache["id"] = ""
-        change["owner_id"] = _owner_cache["id"] or ""
+        with _owner_lock:
+            if _owner_cache["id"] is None or time.time() - _owner_cache["at"] > 60:
+                try:
+                    _owner_cache["id"] = str(library_snapshot().get("owner_id") or "")
+                    _owner_cache["at"] = time.time()
+                except CoreError:
+                    pass                        # 读不到就沿用旧值; 从没读到过才用空串(不要把 "" 缓存进去)
+            change["owner_id"] = _owner_cache["id"] or ""
     return _post("/api/v1/library", body=change, timeout=30)
 
 
@@ -778,6 +798,7 @@ def install(ns):
     """把上面的实现装进 hongguo 模块命名空间(其它模块都是 `import hongguo as H` 后按属性调用)。"""
     ns["CORE_URL"] = CORE_URL          # /engine 显示核心地址; server.py 的 isinstance(e, H.UpstreamResponseError) 判定
     ns["UpstreamResponseError"] = UpstreamResponseError
+    ns["invalidate_owner_cache"] = invalidate_owner_cache
     for name in ("search", "rank", "latest", "filters", "browse", "get_episodes", "get_episodes_batch",
                  "get_video_urls", "get_video_tracks", "video_model_tracks", "download_file", "manager",
                  "RANK_BOARDS", "RANK_NAMES", "GENRES", "GENRE_NAMES", "SIGN_SERVERS", "ENGINE", "CoreError",

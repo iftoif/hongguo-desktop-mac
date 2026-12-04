@@ -64,8 +64,9 @@ echo "== 下载 1 集 =="
 R=$(curl -s -m 20 "$BASE/download?series_id=$SID&ep=1")
 TID=$(echo "$R" | jq "print(d['task_id'])" 2>/dev/null)
 [ -n "$TID" ] || { bad "/download 没返回 task_id: ${R:0:200}"; TID=""; }
-for i in $(seq 1 40); do [ -n "$TID" ] || break; S=$(curl -s -m 10 "$BASE/download/status?task_id=$TID"); ST=$(echo "$S" | jq "print(d['state'])"); case "$ST" in 完成*) break;; 错误*) break;; esac; sleep 1; done
-echo "$S" | jq "assert d['state'].startswith('完成') and d['done']==1; print('  ', d['state'], d['folder'])" && ok "/download → $(echo "$S" | jq "print(d['folder'])")" || bad "/download: ${S:0:300}"
+S=""
+if [ -n "$TID" ]; then for i in $(seq 1 40); do S=$(curl -s -m 10 "$BASE/download/status?task_id=$TID"); ST=$(echo "$S" | jq "print(d['state'])" 2>/dev/null); case "$ST" in 完成*) break;; 错误*) break;; esac; sleep 1; done; fi
+[ -n "$TID" ] && echo "$S" | jq "assert d['state'].startswith('完成') and d['done']==1; print('  ', d['state'], d['folder'])" && ok "/download → $(echo "$S" | jq "print(d['folder'])")" || bad "/download: ${S:0:300}"
 
 echo "== UI =="
 H=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$BASE/ui")

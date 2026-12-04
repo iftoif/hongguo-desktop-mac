@@ -135,17 +135,22 @@ _img_cache = {}; _HQ_IMG_CACHE_MAX = 512
 _HQ_IMG_MAX_BYTES = 20 * 1024 * 1024        # 单张图片抓取上限
 _HQ_IMG_CACHE_MAX_BYTES = 128 * 1024 * 1024 # 封面缓存总字节上限(原先只限条数, 每条可很大)
 _img_cache_bytes = 0
+_img_cache_lock = threading.Lock()
 _SAFE_IMG_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
 
 
 def _hq_img_cache_put(url, data):
-    """写入封面缓存；超出条数/总字节上限就丢弃最旧的条目。"""
+    """写入封面缓存；超出条数/总字节上限就丢弃最旧的条目。(路由在线程池里并发跑, 必须加锁)"""
     global _img_cache_bytes
-    _img_cache[url] = data
-    _img_cache_bytes += len(data)
-    while len(_img_cache) > _HQ_IMG_CACHE_MAX or _img_cache_bytes > _HQ_IMG_CACHE_MAX_BYTES:
-        k = next(iter(_img_cache))
-        _img_cache_bytes -= len(_img_cache.pop(k))
+    with _img_cache_lock:
+        old = _img_cache.pop(url, None)          # 同 url 覆盖: 先扣掉旧条目的字节, 否则计数只增不减
+        if old is not None:
+            _img_cache_bytes -= len(old)
+        _img_cache[url] = data
+        _img_cache_bytes += len(data)
+        while _img_cache and (len(_img_cache) > _HQ_IMG_CACHE_MAX or _img_cache_bytes > _HQ_IMG_CACHE_MAX_BYTES):
+            k = next(iter(_img_cache))
+            _img_cache_bytes -= len(_img_cache.pop(k))
 _IMG_HOSTS = ("fqnovelpic.com", "byteimg.com", "qznovelvod.com", "douyinpic.com", "pstatp.com")
 
 # ---- 鉴权(强制) + 限流 + 密钥管理 ----
@@ -193,7 +198,7 @@ async def auth_mw(request: Request, call_next):
         # 管理/统计: 由各自处理器用 ADMIN_TOKEN 校验; 这里只做限流(原先完全不限, 可无限次猜口令)
         _now = time.time()
         with _rl_lock:
-            _bucket = _rl.setdefault(("hq_admin", path), [])
+            _bucket = _rl.setdefault(("hq_admin", ""), [])
             while _bucket and _bucket[0] < _now - 60:
                 _bucket.pop(0)
             if len(_bucket) >= 60:
@@ -212,22 +217,30 @@ async def auth_mw(request: Request, call_next):
                 return JSONResponse({"detail": "超过限流 120/分钟"}, status_code=429)
             _bucket.append(_now)
     else:
-        # 跨站防护: 带 Origin 且 Origin 的主机≠请求主机(127.0.0.1:8787 / 经 OpenResty 的 host:8788)的, 一律拒绝。
-        # 否则 Safari 里任何网页都能用 <img src="http://127.0.0.1:8787/desktop/account/send_code?..."> 打本机接口。
-        _origin = request.headers.get("origin")
-        if _origin:
-            try:
-                from urllib.parse import urlparse as _up
-                _oh = _up(_origin).netloc.lower()
-                _hh = (request.headers.get("host") or "").lower()
-                if _oh and _hh and _oh != _hh:
-                    return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
-            except Exception:
-                pass
         key = request.headers.get("x-api-key") or request.query_params.get("api_key") or ""
         # macOS 分支: 本机回环客户端免 key(见 _hq_is_loopback 注释), 仍走限流
         if not key and _hq_is_loopback(request):
             key = "__loopback__"
+        if key == "__loopback__":
+            # 跨站防护(只管免 key 的回环请求; 带有效 key 的另有鉴权):
+            # 否则 Safari/Chrome 里任何网页都能用 <img src="http://127.0.0.1:8787/desktop/account/..."> 打本机接口。
+            # 判据任一命中即拒: Origin 为 null / Origin 主机≠请求主机; Sec-Fetch-Site: cross-site; Referer 主机≠请求主机
+            from urllib.parse import urlparse as _up
+            _hh = (request.headers.get("host") or "").lower()
+            _origin = request.headers.get("origin")
+            _sfs = (request.headers.get("sec-fetch-site") or "").lower()
+            _ref = request.headers.get("referer")
+            _bad = False
+            if _origin is not None:
+                _oh = _up(_origin).netloc.lower()
+                _bad = (not _oh) or (_hh and _oh != _hh)
+            if not _bad and _sfs == "cross-site":
+                _bad = True
+            if not _bad and _ref and _hh:
+                _rh = _up(_ref).netloc.lower()
+                _bad = bool(_rh) and _rh != _hh
+            if _bad:
+                return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
         if key != "__loopback__" and not _keys.is_valid(key):   # 强制: 必须有效密钥
             _stats["auth_fail"] += 1
             return JSONResponse({"detail": "缺少或无效的 api_key(请在客户端配置本地链路密钥)"}, status_code=401)
@@ -338,6 +351,8 @@ def _hq_img_fetch(url, hosts, max_hops=3):
             raise HTTPException(400, "图片域名不允许")
         r = requests.get(current, timeout=30, verify=True, allow_redirects=False, stream=True,
                          headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code in (301, 302, 303, 307, 308):
+            r.close()   # 流式响应: 换下一跳前必须关, 否则连接挂到 GC
         if r.status_code not in (301, 302, 303, 307, 308):
             # 限体积: 封面都是几十 KB; 上游若返回超大响应就中止, 不把内存吃光
             buf = bytearray()
@@ -353,7 +368,7 @@ def _hq_img_fetch(url, hosts, max_hops=3):
             return r
         loc = r.headers.get("location") or ""
         if not loc:
-            return r
+            raise HTTPException(502, "图片重定向缺少 Location")
         current = urljoin(current, loc)
     raise HTTPException(400, "图片重定向过多")
 
@@ -377,8 +392,8 @@ def api_img(url: str):
         content_type = (r.headers.get("content-type") or "").lower().split(";")[0].strip()
         data = r.content
         _hdr = {"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"}
-        if content_type not in _SAFE_IMG_TYPES:
-            # 上游给的类型不是普通位图(svg/html 等): 不能原样回(直接打开该 URL 会在本源执行脚本); 能转就转 JPEG, 不能就拒绝
+        if content_type not in _SAFE_IMG_TYPES or u.path.lower().endswith(".heic"):
+            # 上游给的类型不是普通位图(svg/html 等), 或路径是 .heic(CDN 常把它标成 image/jpeg, 浏览器不认): 不能原样回(直接打开该 URL 会在本源执行脚本); 能转就转 JPEG, 不能就拒绝
             if not _IMG_OK:
                 raise HTTPException(415, "图片格式不支持")
             try:
@@ -597,7 +612,7 @@ def api_browse(genre: str = "ai_series", theme: str = None, setting: str = None,
         # 本地维护: engine_go.browse 的参数名是 limit=(之前传 max_items= → 每次都 500)
         items = H.browse(genre, theme=_csv(theme), setting=_csv(setting), background=_csv(background),
                          sort=sort, gender=gender, days=days, status=status,
-                         limit=max(1, min(int(limit or 60), 200)))
+                         max_items=max(1, min(int(limit or 60), 200)))
         for it in items:                                  # 补服务端可播/取集链接(剧级→播第1集)
             sid = it["series_id"]
             vid = it.get("vid")

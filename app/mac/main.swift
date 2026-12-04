@@ -104,11 +104,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func targetUIURL() -> URL? {
         let base: String
         if let s = serverURL { base = s } else { base = localBase }
-        var b = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        for suffix in ["/ui", "/ui/", "/index.html"] {   // 粘贴时带了页面路径: 去掉, 统一拼 /ui
-            if b.hasSuffix(suffix) { b = String(b.dropLast(suffix.count)) }
+        guard var c = URLComponents(string: base) else { return nil }
+        c.query = nil; c.fragment = nil                         // 粘贴的地址带 ?k=1 之类: 丢掉
+        var path = c.path
+        while path.hasSuffix("/") { path.removeLast() }        // 去掉末尾的 /
+        for suffix in ["/index.html", "/ui"] {                 // 粘贴时带了页面路径: 去掉, 统一拼 /ui
+            if path.hasSuffix(suffix) { path.removeLast(suffix.count); break }
         }
-        return URL(string: b.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/ui")
+        c.path = path + "/ui"
+        return c.url
     }
     // ---- 本地服务栈: ./start.sh 8787 --no-browser(它自己拉起/复用核心) ----
     func startLocalServer() {
@@ -186,8 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let remoteURL = serverURL.flatMap { URL(string: $0) }
         let remote = (remoteURL?.host ?? "").lowercased()
         let local = URL(string: localBase)!
-        let ours = (host == "127.0.0.1" || host == "localhost" || host == "::1") ? port == local.port
-                 : (remote != "" && host == remote && port == (remoteURL?.port ?? (remoteURL?.scheme == "https" ? 443 : 80)))   // 凭据只发给配置的那台服务器那个端口
+        let isLocal = (host == "127.0.0.1" || host == "localhost" || host == "::1") && port == (local.port ?? 80)
+        let isRemote = remote != "" && host == remote && port == (remoteURL?.port ?? (remoteURL?.scheme == "https" ? 443 : 80))
+        let ours = isLocal || isRemote   // 凭据只发给本机服务或配置的那台服务器那个端口
         NSLog("[hg] auth challenge host=%@:%d prevFail=%d haveCreds=%d", space.host, port, challenge.previousFailureCount, creds == nil ? 0 : 1)
         guard ours else { completionHandler(.performDefaultHandling, nil); return }
         if challenge.previousFailureCount > 0 { creds = nil }
@@ -241,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     var failCount = 0
+    var navGen = 0                       // 每次 didFinish/失败自增: 延迟的重载闭包发现自己过期就不动
     var keepAwake: NSObjectProtocol?   // beginActivity 的令牌必须持有, 否则 ARC 立刻释放 = 活动 assertion 立刻结束
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let ns = error as NSError
@@ -253,14 +259,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         // 本地服务刚重启时页面会短暂连不上: 1 秒后自动重载一次
+        if serverURL == nil && failCount >= 30 {   // 本地服务一直起不来也别无限重载(startLocalServer 自己有 240 次探测与失败页)
+            return
+        }
+        let gen = navGen
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let s = self, s.navGen == gen else { return }   // 期间已成功/又失败: 这次作废
             // 首次就没加载出来时 web.url 还是 nil, reload() 是空操作 → 必须重新 load 目标地址
-            if let s = self, (s.web.url == nil || s.web.url?.scheme == "about"), let t = s.targetUIURL() { s.web.load(URLRequest(url: t)) }
-            else if let s = self, s.web.url != nil { s.web.reload() }
+            if (s.web.url == nil || s.web.url?.scheme == "about"), let t = s.targetUIURL() { s.web.load(URLRequest(url: t)) }
+            else if s.web.url != nil { s.web.reload() }
         }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        failCount = 0
+        failCount = 0; navGen += 1
         NSLog("[hg] didFinish url=%@", webView.url?.absoluteString ?? "-")
         webView.evaluateJavaScript("try{localStorage.nativeFS=\'\(UserDefaults.standard.bool(forKey: "nativeFS") ? 1 : 0)\';}catch(e){}", completionHandler: nil)
     }
@@ -305,8 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
     // JS 的 alert/confirm: 设了 uiDelegate 却不实现这两个, WebKit 会把 alert 吞掉、confirm 一律当 false
-    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) {
-        let a = NSAlert(); a.messageText = "提示"; a.informativeText = message; a.addButton(withTitle: "好"); a.runModal()
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = NSAlert(); a.messageText = "提示"; a.informativeText = message; a.addButton(withTitle: "好"); a.runModal(); completionHandler()
     }
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let a = NSAlert(); a.messageText = "确认"; a.informativeText = message; a.addButton(withTitle: "确定"); a.addButton(withTitle: "取消")

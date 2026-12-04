@@ -83,6 +83,7 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const API = location.origin;
 function key(){ return document.getElementById('key').value.trim(); }
 function q(p){ p = p||{}; if(key()) p.api_key=key(); return '?'+new URLSearchParams(p); }
+async function post(path, p){ const r = await fetch(API+path+q(p), {method:'POST'}); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'?d:JSON.stringify(d||r.status)); } return r.json(); }
 async function get(path, p){ const r = await fetch(API+path+q(p)); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'?d:JSON.stringify(d||r.status)); } return r.json(); }
 localStorage.k && (document.getElementById('key').value = localStorage.k);
 document.getElementById('key').onchange = e => localStorage.k = e.target.value;
@@ -148,10 +149,10 @@ function renderAcct(){
 async function acctSend(){
   const m=document.getElementById('mobi').value.trim(), st=document.getElementById('ast');
   st.textContent='发送中...';
-  try{ const r=await get('/desktop/account/send_code',{mobile:m});
+  try{ const r=await post('/desktop/account/send_code',{mobile:m});
     st.textContent = r.hasTicket ? '验证码已发送(需安全验证时登录时会提示)' : '验证码已发送';
     acct._ticket='';
-  }catch(e){ st.textContent='错误: '+esc(e.message); }
+  }catch(e){ st.textContent='错误: '+e.message; }
 }
 function showMfa(m, err){
   const st=document.getElementById('ast');
@@ -159,36 +160,36 @@ function showMfa(m, err){
   st.innerHTML = `<div style="color:#fd6;margin-top:6px"><b>需安全验证(上行短信)</b>: 请用 <b>本机(登录手机号)</b> 发送一条短信<br>
       收件人: <code>${esc(m.smsNumber||'-')}</code> &nbsp; 内容: <code>${esc(m.smsContent||'(空)')}</code>${mins?` &nbsp; ${mins} 分钟内有效`:''}</div>
       ${m.smsQR?`<div style="margin:4px 0"><img src="${esc(m.smsQR)}" style="height:120px;background:#fff;padding:4px;border-radius:4px" title="用手机相机/短信 App 扫码"></div>`:''}
-      <button onclick="acctVerify()" style="margin-top:6px">我已发送短信, 完成验证</button> ${err?`<span style="color:#f66"> ${err}</span>`:''}`;
+      <button onclick="acctVerify()" style="margin-top:6px">我已发送短信, 完成验证</button> ${err?`<span style="color:#f66"> ${esc(err)}</span>`:''}`;
   acct._ticket='go-verify';
 }
 async function acctLogin(){
   const m=document.getElementById('mobi').value.trim(), c=document.getElementById('vcode').value.trim(), st=document.getElementById('ast');
   st.textContent='登录中...';
   try{
-    const r=await get('/desktop/account/login',{mobile:m,code:c,ticket:acct._ticket==='go-verify'?'':acct._ticket||''});
+    const r=await post('/desktop/account/login',{mobile:m,code:c,ticket:acct._ticket==='go-verify'?'':acct._ticket||''});
     if(r.mfaRequired){ showMfa(r.mfa||{}, r.error||''); return; }
     await acctRefresh();
-  }catch(e){ st.textContent='错误: '+esc(e.message); }
+  }catch(e){ st.textContent='错误: '+e.message; }
 }
 async function acctVerify(){
   const st=document.getElementById('ast'); st.textContent='验证中...';
   try{
     const m=document.getElementById('mobi').value.trim();
-    const r=await get('/desktop/account/login',{mobile:m,code:'0000',ticket:'go-verify'});
+    const r=await post('/desktop/account/login',{mobile:m,code:'0000',ticket:'go-verify'});
     if(r.mfaRequired){ showMfa(r.mfa||{}, r.error||''); return; }
     await acctRefresh();
-  }catch(e){ st.textContent='错误: '+esc(e.message); }
+  }catch(e){ st.textContent='错误: '+e.message; }
 }
-async function acctLogout(){ try{ await get('/desktop/account/logout',{}); }catch(e){} acctRefresh(); }
+async function acctLogout(){ try{ await post('/desktop/account/logout',{}); }catch(e){} acctRefresh(); }
 let acctLimit = 60, acctSeq = 0;
 async function acctRemote(more){
   if(more) acctLimit = Math.min(acctLimit + 120, 500); else acctLimit = 60;
   const aseq = ++acctSeq;
   let r;
   try{ r = await get('/desktop/account/remote',{limit:acctLimit}); }
-  catch(e){ if(aseq===acctSeq){ grid.innerHTML='<div style="grid-column:1/-1;color:#c66;padding:20px">云端历史/收藏读取失败: '+esc(e.message)+'</div>'; } return; }
-  if(aseq!==acctSeq || !grid.isConnected) return;   // 期间切了页/又点了一次: 旧结果丢弃
+  catch(e){ if(aseq===acctSeq && view==='account'){ grid.innerHTML='<div style="grid-column:1/-1;color:#c66;padding:20px">云端历史/收藏读取失败: '+esc(e.message)+'</div>'; } return; }
+  if(aseq!==acctSeq || view!=='account') return;   // 期间切了页/又点了一次: 旧结果丢弃
   // #grid 本身是 auto-fill 网格: 片区必须用 grid-column:1/-1 占满整行, 内部再用自己的网格, 否则标题和卡片各占一个 150px 格子、卡片竖着叠成一列
   const card = h => `<div class="card" data-sid="${esc(h.seriesId)}" data-title="${esc(h.title||'')}">
       <img class="cover" src="${esc(h.cover||'')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.opacity=.15">
@@ -206,7 +207,7 @@ async function acctRemote(more){
 }
 async function acctFav(btn){
   const on = !btn.classList.contains('on');
-  try{ await get('/desktop/account/favorite',{series_id:curId,favorite:on}); btn.classList.toggle('on',on); btn.textContent = on?'♥ 已收藏':'♥ 收藏'; }catch(e){ alert(e.message); }
+  try{ await post('/desktop/account/favorite',{series_id:curId,favorite:on}); btn.classList.toggle('on',on); btn.textContent = on?'♥ 已收藏':'♥ 收藏'; }catch(e){ alert(e.message); }
 }
 
 const BOARDS_FALLBACK = [{id:'recommend',name:'推荐榜'},{id:'hot',name:'热播榜'},{id:'new',name:'新剧榜'},{id:'real',name:'真人剧榜'},{id:'comic',name:'漫剧榜'},{id:'ai',name:'AI剧榜'}];
@@ -252,7 +253,7 @@ function cards(list){
     const cv = it.cover ? '/img?url='+encodeURIComponent(it.cover) : '';
     d.innerHTML = `<img class="cover" loading="lazy" src="${cv}" onerror="this.style.opacity=.15">
       <div class="info"><div class="t">${it.rank?`<span class="rk">#${esc(it.rank)}</span>`:''}${esc(it.title||'')}${it.today?'<span class="badge">今日</span>':''}</div>
-      <div class="m">${esc(it.episode_cnt||0)}集 ${it.score?'★'+esc(it.score):''} ${hot}</div></div>`;
+      <div class="m">${esc(it.episode_cnt||0)}集 ${it.score?'★'+esc(it.score):''} ${esc(hot)}</div></div>`;
     d.onclick = ()=>openSeries(it.series_id, it.title);
     grid.appendChild(d);
   });
@@ -290,18 +291,18 @@ async function openSeries(sid, title){
       ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
       : '复制的直链(/stream)粘到 IDM/迅雷 可保存为 MP4。点集号可单集操作。';
     loadRelated(sid); loadComments(sid);
-  }catch(e){ box.innerHTML='<span class="close" onclick="modal.style.display=\'none\'">×</span>错误: '+e.message; }
+  }catch(e){ if(oseq!==openSeq || curId!==sid) return; box.innerHTML='<span class="close" onclick="closeModal()">×</span>错误: '+esc(e.message); }
 }
 let lastUrl=''; let curTitle=''; let curCover='';
 async function copyText(t){ try{ await navigator.clipboard.writeText(t); return true; }catch(e){ return false; } }
 
 // ---- 弹幕(本地维护, Go 引擎) ----
-let dmTimer=null, dmItems=[];
-function stopDanmaku(){ if(dmTimer){ clearTimeout(dmTimer); dmTimer=null; } const d=document.getElementById('dm'); if(d) d.innerHTML=''; }
+let dmTimer=null, dmItems=[], dmSeq=0;
+function stopDanmaku(){ dmSeq++; if(dmTimer){ clearTimeout(dmTimer); dmTimer=null; } const d=document.getElementById('dm'); if(d) d.innerHTML=''; }
 function startDanmaku(vid){
-  stopDanmaku(); if(ENGINE!=='go' || localStorage.hqdm==='0') return;
+  stopDanmaku(); const dseq=dmSeq; if(ENGINE!=='go' || localStorage.hqdm==='0') return;
   dmItems=[]; const v=document.getElementById('hgv');
-  get('/danmaku',{series_id:curId,vid}).then(r=>{ if(curVid!==vid || v!==videoEl) return; dmItems=(r.items||[]).sort((a,b)=>a.t-b.t); pump(); }).catch(()=>{});
+  get('/danmaku',{series_id:curId,vid}).then(r=>{ if(dseq!==dmSeq || curVid!==vid || v!==videoEl) return; dmItems=(r.items||[]).sort((a,b)=>a.t-b.t); pump(); }).catch(()=>{});
   function pump(){
     const wrap=document.getElementById('dm'); if(!wrap||!v){ return; }
     const now=v.currentTime, W=wrap.clientWidth||600;
@@ -472,11 +473,11 @@ async function playEp(idx){
       v.ontimeupdate=()=>{ const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); } };
       v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     }
-  }catch(e){ if(seq === playSeq){ pmsg(''); pinfo('错误: '+esc(e.message)); } }
+  }catch(e){ if(seq === playSeq){ pmsg(''); pinfo('错误: '+e.message); } }
 }
 function epNext(idx){ const nx=nextIdx(idx); if(nx!==null) playEp(nx); else pinfo('已经是最后一集'); }
 // 后端给的直链基地址是它自己看到的 127.0.0.1:端口; 页面若是从服务器(8788)打开的, 换成页面自己的 origin
-function absUrl(u){ try{ const x=new URL(u, location.href); if((x.hostname==='127.0.0.1'||x.hostname==='localhost') && location.hostname!==x.hostname) return location.origin + x.pathname + x.search; return x.href; }catch(e){ return u; } }
+function absUrl(u){ try{ const x=new URL(u, location.href); if((x.hostname==='127.0.0.1'||x.hostname==='localhost') && location.origin!==x.origin) return location.origin + x.pathname + x.search; return x.href; }catch(e){ return u; } }
 async function copyOne(){
   if(!lastUrl) return;
   const ok=await copyText(absUrl(lastUrl));
@@ -492,7 +493,7 @@ async function copyLinks(){
     const ok=await copyText(lines.join('\n'));
     p.textContent = ok ? `已复制 ${lines.length} 条可播直链，粘到 IDM/迅雷 批量下载${ENGINE==='go'?'(本机解密流, 服务运行期间有效)':'(直链约6小时有效)'}`
                      : '复制失败, 手动复制前 20 条: '+lines.slice(0,20).join('  ')+(lines.length>20?'  …':'');
-  }catch(e){ p.textContent='错误: '+esc(e.message); }
+  }catch(e){ p.textContent='错误: '+e.message; }
 }
 function ensureInfo(){ let i=document.getElementById('pinfo'); if(!i){ const pr=document.getElementById('prog'); pr.insertAdjacentHTML('beforeend','<div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>'); } }
 async function doDownload(){
@@ -510,7 +511,7 @@ async function doDownload(){
         if((s.state||'').startsWith('完成')||(s.state||'').startsWith('错误')){ clearInterval(poll); p.textContent+='\n保存到: '+(s.folder||''); }
       }catch(e){ if(++errs>=5){ clearInterval(poll); p.textContent+='\n状态查询失败: '+e.message; } }
     },1500);
-  }catch(e){ p.textContent='错误: '+esc(e.message); }
+  }catch(e){ p.textContent='错误: '+e.message; }
 }
 renderSub();
 // 页面打开就在后台读一次账号状态(收藏按钮的可用态要用; 账号 tab 会再刷新)

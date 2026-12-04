@@ -764,6 +764,18 @@ def api_video_url(vid: str):
         raise HTTPException(500, f"video_url失败: {e}")
 
 
+def _core_err_status(e):
+    """CoreError → HTTP 状态: 核心不可达/回非 JSON/核心或上游 5xx 都是 502(暂时性故障, 播放器会重试); 404/410 之类才是"剧不存在"。"""
+    import re as _re
+    s = str(e)
+    if "不可达" in s or isinstance(e, getattr(H, "UpstreamResponseError", ())):
+        return 502
+    m = _re.search(r"(?:Go 核心|核心媒体)\s*(\d{3})", s)
+    if m:
+        return 404 if m.group(1) in ("404", "410") else 502
+    return 404
+
+
 @app.api_route("/stream", methods=["GET", "HEAD"])
 def api_stream(series_id: str = None, ep: str = "1", vid: str = None, quality: str = "best", request: Request = None):
     """服务器代理串流单集 —— 已做【纯离线解密】, 客户端拿到的是可播 mp4(非密文)。
@@ -779,7 +791,7 @@ def api_stream(series_id: str = None, ep: str = "1", vid: str = None, quality: s
                                      request_headers=dict(request.headers) if request else {},
                                      head_only=bool(request and request.method == "HEAD"))
         except getattr(H, "CoreError", ()) as e:
-            code = 502 if ("不可达" in str(e) or isinstance(e, getattr(H, "UpstreamResponseError", ()))) else 404   # 核心回非 JSON 是 502, 不是"剧不存在"
+            code = _core_err_status(e)
             raise HTTPException(code, f"stream失败(go引擎): {e}")
     try:
         fname = None

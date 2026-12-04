@@ -353,12 +353,13 @@ def browse(genre="short_play", theme=None, setting=None, background=None, sort="
 
 # ---------------------------------------------------------------- 剧集 / 播放
 
-def get_episodes(series_id):
+def get_episodes(series_id, force=False):
+    """分集目录(缓存 6h)。force=True 跳过缓存重新拉详情: related/reviews 为空时靠它补, 否则空推荐会挂满 6h。"""
     sid = str(series_id)
     if not re.fullmatch(r"[0-9]{8,24}", sid):
         raise CoreError("Invalid series id")
     key = ("episodes", sid)
-    hit = _cache_get(key)
+    hit = None if force else _cache_get(key)
     if hit is not None:
         return hit
     d = _get("/api/v1/series/detail", params={"series_id": sid}, timeout=60)
@@ -547,7 +548,10 @@ _PASSTHROUGH_RESP = ("content-type", "content-length", "content-range", "accept-
 
 def _open_media(path, headers):
     hdrs = {k: v for k, v in headers.items() if k.lower() in _PASSTHROUGH_REQ}
-    return _session.get(media_url(path), headers=hdrs, stream=True, timeout=(10, 600))
+    try:
+        return _session.get(media_url(path), headers=hdrs, stream=True, timeout=(10, 600))
+    except requests.RequestException as e:      # 核心半路挂了/连接被重置: 统一成 CoreError(不可达), /stream 才能回 502 而不是 500
+        raise CoreError(f"Go 核心不可达 ({CORE_URL}): {e}") from e
 
 
 def stream_response(series_id=None, ep="1", vid=None, quality="best", request_headers=None, head_only=False):
@@ -633,7 +637,7 @@ def comments(series_id, vid, cursor=""):
 def related(series_id):
     extra = _cache_get(("detail_extra", str(series_id)))
     if extra is None:
-        get_episodes(series_id)
+        get_episodes(series_id, force=True)     # episodes 本身可能还有 6h 缓存: 必须强制重拉, 否则 extra 永远补不回来
         extra = _cache_get(("detail_extra", str(series_id))) or {}
     out = []
     for d in extra.get("related") or []:
@@ -794,7 +798,8 @@ def library_change(change):
             try:
                 val = str(library_snapshot().get("owner_id") or "")
             except CoreError:
-                val = None                    # 读不到就沿用旧值
+                with _owner_lock:             # 读不到: 用"此刻"的缓存值(拉快照的几秒里可能刚好登录/退出了)
+                    cached = _owner_cache["id"]
                 break
             with _owner_lock:
                 if _owner_cache["gen"] == gen:          # 期间没登录/退出: 采用

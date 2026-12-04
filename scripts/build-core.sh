@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="c7301bdbf8c3228340ed520a7422503f50b41f00"   # 2026-12-02 v0.2.187
+PINNED_COMMIT="912f7e8ac650281a8c1730dceea21409e0c90199"   # 2026-12-04 v0.2.187 + 上游 #114: 详情 preload 请求改 V5 签名(分集目录空 body 的根因修复)
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"

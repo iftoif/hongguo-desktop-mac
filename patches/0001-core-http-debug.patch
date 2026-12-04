@@ -1,0 +1,31 @@
+diff --git a/core/cmd/hongguotv/passport_client.go b/core/cmd/hongguotv/passport_client.go
+index 9dbae28..fb08878 100644
+--- a/core/cmd/hongguotv/passport_client.go
++++ b/core/cmd/hongguotv/passport_client.go
+@@ -11,8 +11,10 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"log"
+ 	"net/http"
+ 	"net/url"
++	"os"
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
+@@ -150,6 +152,15 @@ func (c *passportClient) requestWithSignatureHeaders(ctx context.Context, path,
+ 	if err != nil || len(b) > 4<<20 {
+ 		return nil, errors.New("红果账号响应读取失败")
+ 	}
++	if os.Getenv("HONGGUO_DEBUG_HTTP") != "" { // fusion: 上游排障日志(状态/头/长度/前 200 字节)
++		preview := b
++		if len(preview) > 200 {
++			preview = preview[:200]
++		}
++		log.Printf("[hg-http] %s %s did=%s status=%d len=%d ct=%q logid=%q tag=%q server=%q body=%q",
++			method, path, c.session.DeviceID, resp.StatusCode, len(b), resp.Header.Get("Content-Type"),
++			resp.Header.Get("X-Tt-Logid"), resp.Header.Get("X-Tt-Trace-Tag"), resp.Header.Get("Server"), preview)
++	}
+ 	if len(b) == 0 {
+ 		return nil, errPassportEmptyResponse
+ 	}

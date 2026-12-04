@@ -783,20 +783,29 @@ def library_change(change):
     if "owner_id" not in change:
         # 每 30 秒一次的进度上报都会走到这里; 不要每次都拉整库快照(几百条)只为拿 owner_id
         with _owner_lock:
-            stale = _owner_cache["id"] is None or time.time() - _owner_cache["at"] > 60
+            cached = _owner_cache["id"]
+            stale = cached is None or time.time() - _owner_cache["at"] > 60
             gen = _owner_cache["gen"]
-        if stale:
+        for _attempt in range(2):
+            if not stale:
+                break
             # 拉快照(网络, 最长 30s)不持锁: 否则登录/退出的 invalidate 会被卡住
             try:
                 val = str(library_snapshot().get("owner_id") or "")
             except CoreError:
                 val = None                    # 读不到就沿用旧值
+                break
             with _owner_lock:
-                if val is not None and _owner_cache["gen"] == gen:   # 期间登录/退出过: 这次结果作废
+                if _owner_cache["gen"] == gen:          # 期间没登录/退出: 采用
                     _owner_cache["id"] = val
                     _owner_cache["at"] = time.time()
-        with _owner_lock:
-            change["owner_id"] = _owner_cache["id"] or ""
+                    cached = val
+                    stale = False
+                else:                                   # 期间登录/退出过: 这次结果作废, 用新身份再拉一次
+                    gen = _owner_cache["gen"]
+                    cached = _owner_cache["id"]
+                    stale = cached is None or time.time() - _owner_cache["at"] > 60
+        change["owner_id"] = cached or ""
     return _post("/api/v1/library", body=change, timeout=30)
 
 

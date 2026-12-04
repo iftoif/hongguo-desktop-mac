@@ -59,10 +59,10 @@ def _account(action, body=None):
     """POST /api/v1/account/<action> → (status, error); 业务失败(400)时 status 照常带回。"""
     try:
         return EG.account_post(action, body=body, timeout=120)
+    except EG.UpstreamResponseError:       # 必须放在 CoreError 前面: 它现在是 CoreError 的子类, 核心回非 JSON 属于 502 而不是业务 400
+        raise HTTPException(502, "Go 核心返回异常")
     except EG.CoreError as e:
         return None, str(e)
-    except EG.UpstreamResponseError:
-        raise HTTPException(502, "Go 核心返回异常")
 
 
 def register(app):
@@ -81,10 +81,10 @@ def register(app):
         # 国内号码: 核心按 country_code(默认 +86) + 本地 11 位数字归一化, phone 只传数字
         try:
             EG._post("/api/v1/account/send-code", body={"phone": mobile}, timeout=60)
+        except EG.UpstreamResponseError:   # 同上: 先于 CoreError
+            raise HTTPException(502, "Go 核心返回异常")
         except EG.CoreError as e:
             raise HTTPException(400, str(e))
-        except EG.UpstreamResponseError:
-            raise HTTPException(502, "Go 核心返回异常")
         try:
             st = EG.account_status()
         except EG.CoreError as e:
@@ -148,7 +148,13 @@ def register(app):
         # 最近 5 分钟同步过、没有待传、现在也没在同步、且不是手动点 ↻ → 不再触发/等待(以前每次打开账号页都要白等 3 秒)。
         # 不能"同步过一次就永久跳过": 手机端新看的历史/收藏要靠再次 sync 才会拉下来。
         _sync = status.get("sync") or {}
-        _last = float(_sync.get("last_sync") or 0)          # 毫秒时间戳
+        _last = 0.0
+        try:
+            _last = float(_sync.get("last_sync") or 0)      # 核心给的是毫秒时间戳(13 位); 非数字就当没同步过
+        except (TypeError, ValueError):
+            _last = 0.0
+        if 0 < _last < 1e11:                                # 万一给的是秒: 换成毫秒
+            _last *= 1000
         _fresh = bool(_last) and (time.time() * 1000 - _last) < 5 * 60 * 1000
         if not refresh and str(_sync.get("state") or "") in ("idle", "synced") and _fresh and not int(_sync.get("pending") or 0):
             try:

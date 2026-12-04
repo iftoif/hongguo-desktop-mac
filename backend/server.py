@@ -232,7 +232,10 @@ async def auth_mw(request: Request, call_next):
 
             def _host_port(u):                 # (主机, 端口或 None); 解析失败抛 ValueError
                 x = _up(u if "//" in u else "//" + u)
-                return (x.hostname or "").lower(), x.port
+                p = x.port
+                if p is None and x.scheme:     # 带协议但省略端口 = 默认端口(http://127.0.0.1 就是 :80, 与 :8787 不同源)
+                    p = {"http": 80, "https": 443}.get(x.scheme.lower())
+                return (x.hostname or "").lower(), p
 
             def _cross(url):                   # url 与本次请求的 Host 是否跨站
                 try:
@@ -776,7 +779,7 @@ def api_stream(series_id: str = None, ep: str = "1", vid: str = None, quality: s
                                      request_headers=dict(request.headers) if request else {},
                                      head_only=bool(request and request.method == "HEAD"))
         except getattr(H, "CoreError", ()) as e:
-            code = 502 if "不可达" in str(e) else 404
+            code = 502 if ("不可达" in str(e) or isinstance(e, getattr(H, "UpstreamResponseError", ()))) else 404   # 核心回非 JSON 是 502, 不是"剧不存在"
             raise HTTPException(code, f"stream失败(go引擎): {e}")
     try:
         fname = None

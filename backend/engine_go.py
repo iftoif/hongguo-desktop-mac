@@ -400,8 +400,9 @@ def get_episodes(series_id):
     }
     result = (meta, eps)
     _cache_set(key, result, 6 * 3600)
-    _cache_set(("detail_extra", sid), {"related": d.get("related") or [], "reviews": d.get("reviews") or [],
-                                       "seasons": d.get("seasons") or []}, 6 * 3600)
+    extra = {"related": d.get("related") or [], "reviews": d.get("reviews") or [], "seasons": d.get("seasons") or []}
+    # 上游偶发把 related/reviews 给空(软拒绝): 空的只缓存 2 分钟, 否则一次抖动会让"相关推荐"空 6 小时
+    _cache_set(("detail_extra", sid), extra, 6 * 3600 if (extra["related"] or extra["reviews"]) else 120)
     return result
 
 

@@ -56,7 +56,8 @@ echo "== 账号 =="
 R=$(curl -s -m 20 "$BASE/desktop/account/status")
 echo "$R" | jq "assert d['engine']=='go'; print('  phase', d['phase'], 'loggedIn', d['loggedIn'], 'qr', d['qrLoginAvailable'])" && ok "/desktop/account/status" || bad "account status: ${R:0:200}"
 # 已登录时绝不写收藏/进度: 这两条会进真实账号的库并同步到云端(以前每跑一次 smoke 就往用户收藏里塞一部《帐中香》)
-if echo "$R" | jq -e '.loggedIn == true' >/dev/null 2>&1; then
+# (服务器上的 jq 是个 python 垫片, 不认 -e; 用 python3 判断才两边一致)
+if printf '%s' "$R" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("loggedIn") is True else 1)' 2>/dev/null; then
   echo "  ⚠️ 已登录: 跳过收藏/进度写入(避免污染真实账号与云端历史)"
 else
 R=$(curl -s -m 20 -X POST "$BASE/desktop/account/favorite?series_id=$SID&favorite=true")

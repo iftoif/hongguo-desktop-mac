@@ -587,8 +587,12 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
         info = play_info(series_id, vid, quality)
         r = _open_media(info["path"], headers)
     if r.status_code >= 400 and r.status_code != 416:
-        body = r.content[:200]
-        r.close()
+        try:                                # 流式响应: 只读前 200 字节; 核心半路断开也算不可达(502), 并且一定要 close
+            body = next(r.iter_content(200), b"")[:200]
+        except requests.RequestException as e:
+            raise CoreError(f"Go 核心不可达 ({CORE_URL}): {e}") from e
+        finally:
+            r.close()
         raise CoreError(f"核心媒体 {r.status_code}: {body.decode('utf-8', 'ignore')}")
     resp_headers = {k: v for k, v in r.headers.items() if k.lower() in _PASSTHROUGH_RESP}
     resp_headers.setdefault("Content-Type", "video/mp4")

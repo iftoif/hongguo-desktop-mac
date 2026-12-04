@@ -47,6 +47,10 @@ class KeyStore:
             return
         tmp = self.path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # 创建时就 0600: 不留"写完再 chmod"的可读窗口
+        try:
+            os.fchmod(fd, 0o600)   # 旧版本崩溃留下的 .tmp 可能是 0644: O_CREAT 的 mode 只在新建时生效, 这里统一压回 0600
+        except (AttributeError, OSError):
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)

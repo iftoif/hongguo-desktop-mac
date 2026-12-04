@@ -165,14 +165,23 @@ def start_core(port, explicit_path=None):
                             stdout=log, stderr=subprocess.STDOUT)
     print(f"[start] 核心 pid={proc.pid}, 等待就绪 …")
     deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        st = core_status(port)
-        if st:
-            print(f"[start] 核心就绪 {st.get('version')} @ http://127.0.0.1:{port}")
-            return proc, False
-        if proc.poll() is not None:
-            break
-        time.sleep(0.4)
+    try:
+        while time.monotonic() < deadline:
+            st = core_status(port)
+            if st:
+                print(f"[start] 核心就绪 {st.get('version')} @ http://127.0.0.1:{port}")
+                return proc, False
+            if proc.poll() is not None:
+                break
+            time.sleep(0.4)
+    except BaseException:
+        # 等待就绪期间收到 SIGTERM/键盘中断(此时 main 里的 core 变量还是 None, 外面收不了它): 这里自己收
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        raise
     proc.kill()
     tail = ""
     try:
@@ -225,6 +234,8 @@ def main():
         signal.signal(signal.SIGINT, _on_term)
     except (ValueError, OSError):
         pass
+    import atexit
+    atexit.register(_cleanup_children)   # 拉起子进程之后、uvicorn 跑起来之前若抛异常/sys.exit, 也不留孤儿
 
     if args.engine == "go":
         core, reused = start_core(args.core_port, args.core_path)

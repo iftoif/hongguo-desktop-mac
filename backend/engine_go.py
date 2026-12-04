@@ -54,7 +54,7 @@ class CoreError(RuntimeError):
     """Go 核心返回错误或不可达。"""
 
 
-class UpstreamResponseError(RuntimeError):
+class UpstreamResponseError(CoreError):      # 是 CoreError 的子类: 各处 except CoreError → 502 才能接住它
     def __init__(self, response):
         self.diagnostic = {"http_status": int(response.status_code), "body_bytes": len(response.content)}
         super().__init__("Upstream did not return JSON")
@@ -765,7 +765,7 @@ def library_snapshot():
     return _get("/api/v1/library", timeout=30)
 
 
-_owner_cache = {"at": 0.0, "id": None}
+_owner_cache = {"at": 0.0, "id": None, "gen": 0}
 _owner_lock = threading.Lock()
 
 
@@ -774,6 +774,7 @@ def invalidate_owner_cache():
     with _owner_lock:
         _owner_cache["id"] = None
         _owner_cache["at"] = 0.0
+        _owner_cache["gen"] += 1
 
 
 def library_change(change):
@@ -782,12 +783,19 @@ def library_change(change):
     if "owner_id" not in change:
         # 每 30 秒一次的进度上报都会走到这里; 不要每次都拉整库快照(几百条)只为拿 owner_id
         with _owner_lock:
-            if _owner_cache["id"] is None or time.time() - _owner_cache["at"] > 60:
-                try:
-                    _owner_cache["id"] = str(library_snapshot().get("owner_id") or "")
+            stale = _owner_cache["id"] is None or time.time() - _owner_cache["at"] > 60
+            gen = _owner_cache["gen"]
+        if stale:
+            # 拉快照(网络, 最长 30s)不持锁: 否则登录/退出的 invalidate 会被卡住
+            try:
+                val = str(library_snapshot().get("owner_id") or "")
+            except CoreError:
+                val = None                    # 读不到就沿用旧值
+            with _owner_lock:
+                if val is not None and _owner_cache["gen"] == gen:   # 期间登录/退出过: 这次结果作废
+                    _owner_cache["id"] = val
                     _owner_cache["at"] = time.time()
-                except CoreError:
-                    pass                        # 读不到就沿用旧值; 从没读到过才用空串(不要把 "" 缓存进去)
+        with _owner_lock:
             change["owner_id"] = _owner_cache["id"] or ""
     return _post("/api/v1/library", body=change, timeout=30)
 

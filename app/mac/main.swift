@@ -108,9 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         c.query = nil; c.fragment = nil                         // 粘贴的地址带 ?k=1 之类: 丢掉
         var path = c.path
         while path.hasSuffix("/") { path.removeLast() }        // 去掉末尾的 /
-        for suffix in ["/index.html", "/ui"] {                 // 粘贴时带了页面路径: 去掉, 统一拼 /ui
-            if path.hasSuffix(suffix) { path.removeLast(suffix.count); break }
-        }
+        if path.hasSuffix("/index.html") { path.removeLast("/index.html".count) }   // /ui/index.html → /ui → ""
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix("/ui") { path.removeLast(3) }        // 粘贴时带了页面路径: 去掉, 统一拼 /ui
         c.path = path + "/ui"
         return c.url
     }
@@ -190,8 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let remoteURL = serverURL.flatMap { URL(string: $0) }
         let remote = (remoteURL?.host ?? "").lowercased()
         let local = URL(string: localBase)!
-        let isLocal = (host == "127.0.0.1" || host == "localhost" || host == "::1") && port == (local.port ?? 80)
-        let isRemote = remote != "" && host == remote && port == (remoteURL?.port ?? (remoteURL?.scheme == "https" ? 443 : 80))
+        // 本机服务只有在"本地模式"(没配 serverURL)时才认: 服务器模式下的凭据是远端的, 不能发给本机 8787 上的任何服务
+        let isLocal = serverURL == nil && (host == "127.0.0.1" || host == "localhost" || host == "::1") && port == (local.port ?? 80)
+        let isRemote = remote != "" && host == remote && port == (remoteURL?.port ?? ((remoteURL?.scheme ?? "").lowercased() == "https" ? 443 : 80))
         let ours = isLocal || isRemote   // 凭据只发给本机服务或配置的那台服务器那个端口
         NSLog("[hg] auth challenge host=%@:%d prevFail=%d haveCreds=%d", space.host, port, challenge.previousFailureCount, creds == nil ? 0 : 1)
         guard ours else { completionHandler(.performDefaultHandling, nil); return }
@@ -253,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // 外链在本 App 里被 decidePolicy 取消(我们在 Finder/浏览器打开)会回调 -999: 不是故障, 不能累计
         if ns.code == NSURLErrorCancelled || (ns.domain == "WebKitErrorDomain" && ns.code == 102) { return }
         NSLog("[hg] fail provisional url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
+        navGen += 1                      // 这次失败让之前排队的延迟重载作废
         failCount += 1
         if let s = serverURL, failCount >= 3 {   // 服务器模式连不上: 别无限重载, 给出原因和改地址入口
             web.loadHTMLString("<html><body style='background:#141414;color:#eee;font-family:-apple-system;padding:40px;font-size:16px;line-height:1.6'>连不上服务器 <b>\(s)</b><br><span style='color:#f88'>\(error.localizedDescription)</span><br><br>请检查服务器是否在线、局域网是否通; 菜单「红果短剧 → 服务器地址…」(⌘,) 可改地址, 留空则回到本机模式。</body></html>", baseURL: nil)
@@ -306,6 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.mainMenu = main
     }
     @objc func reload() {
+        navGen += 1                      // 用户手动重载: 之前排队的延迟重载作废
         // 停在错误页/空白页时 reload 会重载 about:blank → 改为重新 load 目标地址
         if web.url == nil || web.url?.scheme == "about", let t = targetUIURL() { web.load(URLRequest(url: t)); return }
         web.reload()

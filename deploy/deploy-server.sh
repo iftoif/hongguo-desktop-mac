@@ -32,7 +32,8 @@ fi
 [ -x "$HERE/bin/hongguotv-core-linux-amd64" ] || { echo "缺少 bin/hongguotv-core-linux-amd64(先跑 scripts/build-core.sh --linux)"; exit 1; }
 
 echo "== 1. 服务器: 目录 =="
-RUSER="${HOST%@*}"; [ "$RUSER" = "$HOST" ] && RUSER="$(id -un)"; run "${SSH[@]}" "sudo mkdir -p $REMOTE/bin $REMOTE/data && sudo chown -R $RUSER:$RUSER $REMOTE"
+# 远端目录属主取远端登录用户(在远端 id -un), 不能用本机用户名(ssh 别名/本机用户名≠远端时会 chown 失败)
+run "${SSH[@]}" "sudo mkdir -p $REMOTE/bin $REMOTE/data && sudo chown -R \$(id -un):\$(id -gn) $REMOTE"
 
 echo "== 2. 同步代码 + 二进制 =="
 if [ $DOIT = 1 ]; then

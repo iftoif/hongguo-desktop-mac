@@ -8,6 +8,7 @@ Go 核心(/api/v1/account/*, /api/v1/library), 不再依赖 unidbg 签名 + pass
 前端(index.html)无需改动即可切换; 多出来的是 mfa 字段(上行短信验证的号码/内容/二维码)。
 """
 import re
+import time
 
 from fastapi import HTTPException, Query
 
@@ -135,7 +136,7 @@ def register(app):
         return {"loggedIn": False}
 
     @app.get("/desktop/account/remote")
-    def desktop_account_remote(limit: int = Query(30, ge=1, le=500)):
+    def desktop_account_remote(limit: int = Query(30, ge=1, le=500), refresh: bool = Query(False)):
         """云端观看历史/收藏: 核心在登录后自动拉取云端库并合并到本地库, 这里触发一次同步再读快照。"""
         try:
             status = EG.account_status()
@@ -144,10 +145,12 @@ def register(app):
         if not status.get("logged_in"):
             return {"history": [], "historyTotal": 0, "favorites": [], "historyOk": False,
                     "favoritesOk": False, "error": "未登录"}
-        # 已经同步完成过(有 last_sync)且没有待传、现在也没在同步 → 不再触发/等待(以前每次打开账号页都要白等 3 秒)
+        # 最近 5 分钟同步过、没有待传、现在也没在同步、且不是手动点 ↻ → 不再触发/等待(以前每次打开账号页都要白等 3 秒)。
+        # 不能"同步过一次就永久跳过": 手机端新看的历史/收藏要靠再次 sync 才会拉下来。
         _sync = status.get("sync") or {}
-        # (核心实际状态: 同步完成后回到 idle 并带 last_sync; 从没同步过时 last_sync 为空)
-        if str(_sync.get("state") or "") in ("idle", "synced") and _sync.get("last_sync") and not int(_sync.get("pending") or 0):
+        _last = float(_sync.get("last_sync") or 0)          # 毫秒时间戳
+        _fresh = bool(_last) and (time.time() * 1000 - _last) < 5 * 60 * 1000
+        if not refresh and str(_sync.get("state") or "") in ("idle", "synced") and _fresh and not int(_sync.get("pending") or 0):
             try:
                 snap = EG.library_snapshot()
             except EG.CoreError as e:

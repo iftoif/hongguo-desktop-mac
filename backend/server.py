@@ -218,39 +218,43 @@ async def auth_mw(request: Request, call_next):
             _bucket.append(_now)
     else:
         key = request.headers.get("x-api-key") or request.query_params.get("api_key") or ""
-        # macOS 分支: 本机回环客户端免 key(见 _hq_is_loopback 注释), 仍走限流
-        if not key and _hq_is_loopback(request):
-            key = "__loopback__"
-        if key == "__loopback__":
+        # macOS 分支: 本机回环客户端免 key(见 _hq_is_loopback 注释), 仍走限流。
+        # 必须用布尔值判断, 不能拿请求头里的字符串当哨兵——否则外部发 X-API-Key: *** 就冒充回环绕过密钥校验。
+        is_loopback = (not key) and _hq_is_loopback(request)
+        if is_loopback:
             # 跨站防护(只管免 key 的回环请求; 带有效 key 的另有鉴权):
             # 否则 Safari/Chrome 里任何网页都能用 <img src="http://127.0.0.1:8787/desktop/account/..."> 打本机接口。
             # 判据任一命中即拒: Origin 为 null / Origin 主机≠请求主机; Sec-Fetch-Site: cross-site; Referer 主机≠请求主机
             from urllib.parse import urlparse as _up
-            _hh = (request.headers.get("host") or "").lower()
             _origin = request.headers.get("origin")
             _sfs = (request.headers.get("sec-fetch-site") or "").lower()
             _ref = request.headers.get("referer")
-            _bad = False
-            # 只比主机名不比端口: 经 OpenResty 进来时 Host 可能被改成不带端口的 $host(线上配置如此),
-            # 而浏览器 Origin 带 :8788; 按主机名比既能放行同源, 仍能拦住异主机(evil.com)。
-            def _host_of(netloc):
-                h = netloc.lower().strip()
-                if h.startswith("["):                      # [::1]:8787
-                    return h[1:h.index("]")] if "]" in h else h
-                return h.rsplit(":", 1)[0] if ":" in h else h
-            if _origin is not None:
-                _oh = _up(_origin).netloc.lower()
-                _bad = (not _oh) or (_hh and _host_of(_oh) != _host_of(_hh))
-            if not _bad and _sfs == "cross-site":
-                _bad = True
-            if not _bad and _ref and _hh:
-                _rh = _up(_ref).netloc.lower()
-                _bad = bool(_rh) and _host_of(_rh) != _host_of(_hh)
-            if _bad:
+
+            def _host_port(u):                 # (主机, 端口或 None); 解析失败抛 ValueError
+                x = _up(u if "//" in u else "//" + u)
+                return (x.hostname or "").lower(), x.port
+
+            def _cross(url):                   # url 与本次请求的 Host 是否跨站
+                try:
+                    uh, up = _host_port(url)
+                    hh, hp = _host_port((request.headers.get("host") or "").lower())
+                except ValueError:
+                    return True                 # 畸形 Origin/Referer/Host: 一律拒
+                if not uh or not hh:
+                    return True                 # 没有 Host 或 Origin 没有主机: 无法证明同源, 拒
+                if uh != hh:
+                    return True
+                # 两边都带端口才比端口: 经 OpenResty 进来时 Host 可能被改成不带端口的 $host(线上配置如此),
+                # 而浏览器 Origin 带 :8788; 只比主机名能放行同源, 但同主机不同端口(127.0.0.1:3000 的别的本地网页)仍要拦。
+                return bool(up is not None and hp is not None and up != hp)
+
+            if (_origin is not None and _cross(_origin)) or _sfs == "cross-site" or (_ref and _cross(_ref)):
                 return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
-        if key != "__loopback__" and not _keys.is_valid(key):   # 强制: 必须有效密钥
+        if not is_loopback and not _keys.is_valid(key):   # 强制: 必须有效密钥(伪造的回环哨兵在这里过不了)
             _stats["auth_fail"] += 1
             return JSONResponse({"detail": "缺少或无效的 api_key(请在客户端配置本地链路密钥)"}, status_code=401)
+        if is_loopback:
+            key = "__loopback__"               # 限流桶用的标签
         now = time.time()
         with _rl_lock:
             desktop_segments = path.startswith("/desktop/hls/")
@@ -391,7 +395,8 @@ def api_img(url: str):
         allowed = u.scheme in ("http", "https") and any(host == h or host.endswith("." + h) for h in _IMG_HOSTS)
         if not allowed:
             raise HTTPException(400, "图片域名不允许")
-        cached = _img_cache.get(raw)
+        with _img_cache_lock:
+            cached = _img_cache.get(raw)      # 写侧在锁内淘汰/覆盖, 读侧也走同一把锁
         if cached is not None:
             return Response(cached, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"})
         r = _hq_img_fetch(raw, _IMG_HOSTS)

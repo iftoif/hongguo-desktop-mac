@@ -83,8 +83,8 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const API = location.origin;
 function key(){ return document.getElementById('key').value.trim(); }
 function q(p){ p = p||{}; if(key()) p.api_key=key(); return '?'+new URLSearchParams(p); }
-async function post(path, p){ const r = await fetch(API+path+q(p), {method:'POST'}); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'?d:JSON.stringify(d||r.status)); } return r.json(); }
-async function get(path, p){ const r = await fetch(API+path+q(p)); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'?d:JSON.stringify(d||r.status)); } return r.json(); }
+async function post(path, p){ const r = await fetch(API+path+q(p), {method:'POST'}); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'&&d?d:('HTTP '+r.status+(d?' '+JSON.stringify(d):''))); } return r.json(); }
+async function get(path, p){ const r = await fetch(API+path+q(p)); if(!r.ok){ let d=''; try{ d=(await r.json()).detail; }catch(e){} throw new Error(typeof d==='string'&&d?d:('HTTP '+r.status+(d?' '+JSON.stringify(d):''))); } return r.json(); }
 localStorage.k && (document.getElementById('key').value = localStorage.k);
 document.getElementById('key').onchange = e => localStorage.k = e.target.value;
 
@@ -133,8 +133,8 @@ function renderAcct(){
   }
   if(acct.loggedIn){
     sub.innerHTML = `<span style="color:#9c9">已登录: ${esc(acct.userName||acct.mobile||acct.uid)}</span>
-      <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote()">↻ 云端历史/收藏</button>
-      ${acct.sync&&acct.sync.state?`<span style="color:#666">同步: ${esc(acct.sync.state)}${acct.sync.pending?' (待传 '+acct.sync.pending+')':''}</span>`:''}`;
+      <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote(false,true)">↻ 云端历史/收藏</button>
+      ${acct.sync&&acct.sync.state?`<span style="color:#666">同步: ${esc(acct.sync.state)}${acct.sync.pending?' (待传 '+esc(acct.sync.pending)+')':''}</span>`:''}`;
     grid.innerHTML = '<div style="color:#888;padding:20px">点击「云端历史/收藏」拉取; 看过的剧会同步到手机 App。</div>';
     acctRemote();
   }else{
@@ -183,21 +183,21 @@ async function acctVerify(){
 }
 async function acctLogout(){ try{ await post('/desktop/account/logout',{}); }catch(e){} acctRefresh(); }
 let acctLimit = 60, acctSeq = 0;
-async function acctRemote(more){
+async function acctRemote(more, force){
   if(more) acctLimit = Math.min(acctLimit + 120, 500); else acctLimit = 60;
   const aseq = ++acctSeq;
   let r;
-  try{ r = await get('/desktop/account/remote',{limit:acctLimit}); }
+  try{ r = await get('/desktop/account/remote',{limit:acctLimit, ...(force?{refresh:1}:{})}); }
   catch(e){ if(aseq===acctSeq && view==='account'){ grid.innerHTML='<div style="grid-column:1/-1;color:#c66;padding:20px">云端历史/收藏读取失败: '+esc(e.message)+'</div>'; } return; }
   if(aseq!==acctSeq || view!=='account') return;   // 期间切了页/又点了一次: 旧结果丢弃
   // #grid 本身是 auto-fill 网格: 片区必须用 grid-column:1/-1 占满整行, 内部再用自己的网格, 否则标题和卡片各占一个 150px 格子、卡片竖着叠成一列
   const card = h => `<div class="card" data-sid="${esc(h.seriesId)}" data-title="${esc(h.title||'')}">
       <img class="cover" src="${esc(h.cover||'')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.opacity=.15">
-      <div class="info"><div class="t" title="${esc(h.title||'')}">${esc(h.title||h.seriesId)}</div>${h.episode?`<div class="m">看到第 ${h.episode} 集${h.total?' / '+h.total:''}</div>`:''}</div></div>`;
+      <div class="info"><div class="t" title="${esc(h.title||'')}">${esc(h.title||h.seriesId)}</div>${h.episode?`<div class="m">看到第 ${esc(h.episode)} 集${h.total?' / '+esc(h.total):''}</div>`:''}</div></div>`;
   let html='';
   grid.onclick = ev => { const c = ev.target.closest && ev.target.closest('.card[data-sid]'); if(c && c.dataset.sid) openSeries(c.dataset.sid, c.dataset.title); };   // 事件委托: 点卡片打开剧
   if(r.historyOk && r.history.length){
-    html += `<h3 style="margin:14px 0 8px;color:#ff6b35">▶ 继续观看(云端 ${r.historyTotal})</h3><div class="grid" style="padding:0">${r.history.map(card).join('')}</div>`;
+    html += `<h3 style="margin:14px 0 8px;color:#ff6b35">▶ 继续观看(云端 ${esc(r.historyTotal)})</h3><div class="grid" style="padding:0">${r.history.map(card).join('')}</div>`;
     if(r.historyTotal > r.history.length) html += `<div style="text-align:center;padding:6px 0 4px"><button onclick="acctRemote(true)" style="min-width:160px">显示更多(已显示 ${r.history.length} / ${r.historyTotal})</button></div>`;
   } else if(!r.historyOk){ html += `<div style="color:#c66;padding:10px 0">云端历史读取失败: ${esc(r.error||'')}</div>`; }
   if(r.favoritesOk && r.favorites.length){

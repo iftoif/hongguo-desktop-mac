@@ -231,14 +231,21 @@ async def auth_mw(request: Request, call_next):
             _sfs = (request.headers.get("sec-fetch-site") or "").lower()
             _ref = request.headers.get("referer")
             _bad = False
+            # 只比主机名不比端口: 经 OpenResty 进来时 Host 可能被改成不带端口的 $host(线上配置如此),
+            # 而浏览器 Origin 带 :8788; 按主机名比既能放行同源, 仍能拦住异主机(evil.com)。
+            def _host_of(netloc):
+                h = netloc.lower().strip()
+                if h.startswith("["):                      # [::1]:8787
+                    return h[1:h.index("]")] if "]" in h else h
+                return h.rsplit(":", 1)[0] if ":" in h else h
             if _origin is not None:
                 _oh = _up(_origin).netloc.lower()
-                _bad = (not _oh) or (_hh and _oh != _hh)
+                _bad = (not _oh) or (_hh and _host_of(_oh) != _host_of(_hh))
             if not _bad and _sfs == "cross-site":
                 _bad = True
             if not _bad and _ref and _hh:
                 _rh = _up(_ref).netloc.lower()
-                _bad = bool(_rh) and _rh != _hh
+                _bad = bool(_rh) and _host_of(_rh) != _host_of(_hh)
             if _bad:
                 return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
         if key != "__loopback__" and not _keys.is_valid(key):   # 强制: 必须有效密钥

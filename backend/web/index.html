@@ -100,7 +100,7 @@ if (/HongguoApp/.test(navigator.userAgent)) {
 }
 
 // ---- 引擎角标(Go 核心 / unidbg) ----
-let ENGINE='unidbg', QUALITY = localStorage.hqq || '1080P';
+let ENGINE='unidbg', QUALITY = localStorage.hqq || '1080P', RATE = parseFloat(localStorage.hqrate || '1') || 1;   // RATE: 倍速, 记在 localStorage
 (async()=>{ try{ const e=await get('/engine'); ENGINE=e.engine||'unidbg'; const el=document.getElementById('eng');
   if(ENGINE==='go'){ el.textContent = e.core_ok ? `Go 核心 ${e.core_version||''}` : 'Go 核心 ✗ 不可达'; el.className = e.core_ok?'ok':'bad'; el.title = e.core_url||''; }
   else { el.textContent='unidbg 引擎'; el.title='旧签名链'; } }catch(e){} })();
@@ -281,6 +281,7 @@ async function openSeries(sid, title){
         <button onclick="doDownload()" title="存到运行程序的电脑">下载到本机</button>
         <label style="font-size:12px"><input type="checkbox" id="epcov"> 含封面</label>
         <label style="font-size:12px">清晰度 <select id="qual" style="padding:4px 6px">${['1080P','720P','540P','480P','360P'].map(x=>`<option ${x===QUALITY?'selected':''}>${x}</option>`).join('')}</select></label>
+        <label style="font-size:12px">倍速 <select id="rate" style="padding:4px 6px">${[0.5,0.75,1,1.25,1.5,2,3].map(x=>`<option value="${x}" ${Math.abs(x-RATE)<0.01?'selected':''}>${x}x</option>`).join('')}</select></label>
         <label style="font-size:12px"><input type="checkbox" id="dmsw" ${localStorage.hqdm==='0'?'':'checked'}> 弹幕</label></div>
       <div class="hint" id="hint"></div>
       <div id="prog"></div>
@@ -288,6 +289,7 @@ async function openSeries(sid, title){
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
+    document.getElementById('rate').onchange = e => { RATE = parseFloat(e.target.value)||1; localStorage.hqrate = RATE; [videoEl, pfNext&&pfNext.el].forEach(v=>{ try{ if(v) v.playbackRate = RATE; }catch(_){}}); };
     document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
     document.getElementById('hint').textContent = (ENGINE==='go')
       ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
@@ -452,6 +454,7 @@ async function playEp(idx){
     delete v.dataset.pf;
     fsKick++;   // 新的一集: 之前的全屏看门狗作废
     v.onplay = ()=>watchResume(v);   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈
+    try{ v.playbackRate = RATE; }catch(_){}   // 倍速跟随记忆(切集/换元素后也要重新套上)
     v.play().catch(err => {   // 只有"未静音自动播放被拦"才退回静音起播; AbortError(切集/暂停导致的取消)不能误处理成静音
       if(err && err.name === 'NotAllowedError' && seq === playSeq && v === videoEl){ v.muted = true; v.play().catch(()=>{}); }
     });

@@ -24,7 +24,7 @@ func httpOk(_ url: String, timeout: Double = 2) -> Bool {
     t.resume(); _ = sem.wait(timeout: .now() + timeout + 1); return ok
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var web: WKWebView!
     var server: Process?
@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         cfg.mediaTypesRequiringUserActionForPlayback = []                // 连播时自动起播下一集
         cfg.websiteDataStore = .default()
+        // 页面据此知道自己在 App 里: 全屏走"窗口全屏 + 播放器容器铺满", 不走 WebKit 元素全屏(那条路暂停久了恢复会卡画面)
+        cfg.userContentController.add(self, name: "hg")
+        cfg.userContentController.addUserScript(WKUserScript(source: "window.HGApp = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820), configuration: cfg)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -80,6 +83,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // 窗口全屏状态变化(⌘F / 绿色按钮 / Esc 都是系统在处理) → 通知页面把播放器铺满或还原
+        NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            self?.web.evaluateJavaScript("try{window.hgWindowFs && hgWindowFs(true);}catch(e){}", completionHandler: nil)
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            self?.web.evaluateJavaScript("try{window.hgWindowFs && hgWindowFs(false);}catch(e){}", completionHandler: nil)
+        }
 
         if serverURL != nil {
             web.load(URLRequest(url: targetUIURL()!))  // 服务器模式(已去掉 userinfo)
@@ -275,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failCount = 0; navGen += 1
         NSLog("[hg] didFinish url=%@", webView.url?.absoluteString ?? "-")
-        webView.evaluateJavaScript("try{localStorage.nativeFS=\'\(UserDefaults.standard.bool(forKey: "nativeFS") ? 1 : 0)\';}catch(e){}", completionHandler: nil)
+        webView.evaluateJavaScript("try{localStorage.removeItem('nativeFS');}catch(e){}", completionHandler: nil)   // 旧开关已废: App 全屏统一走窗口全屏+容器铺满
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         NSLog("[hg] fail url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
@@ -296,10 +306,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         winMenu.addItem(withTitle: "全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         winItem.submenu = winMenu; main.addItem(winItem)
-        let playItem = NSMenuItem(); let playMenu = NSMenu(title: "播放")
-        let nativeFS = NSMenuItem(title: "原生视频全屏(不带弹幕; 暂停久了恢复更稳)", action: #selector(toggleNativeFS), keyEquivalent: "")
-        nativeFS.state = UserDefaults.standard.bool(forKey: "nativeFS") ? .on : .off
-        playMenu.addItem(nativeFS); playItem.submenu = playMenu; main.addItem(playItem)
         let editItem = NSMenuItem(); let editMenu = NSMenu(title: "编辑")
         editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -313,6 +319,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if web.url == nil || web.url?.scheme == "about", let t = targetUIURL() { web.load(URLRequest(url: t)); return }
         web.reload()
     }
+    // 页面 → App: {cmd:'fs', on:true/false} 请求进入/退出窗口全屏
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "hg", let body = message.body as? [String: Any], body["cmd"] as? String == "fs" else { return }
+        let on = (body["on"] as? Bool) ?? false
+        DispatchQueue.main.async { [weak self] in
+            guard let w = self?.window else { return }
+            if w.styleMask.contains(.fullScreen) != on { w.toggleFullScreen(nil) }
+        }
+    }
     @objc func exitFs(_ sender: Any?) {   // 系统绿色缩放按钮 → 退出全屏(容器全屏 / ⌘F 窗口全屏 都认)
         web.evaluateJavaScript("(()=>{try{const f=document.fullscreenElement||document.webkitFullscreenElement; if(!f) return 'none'; const r=(document.exitFullscreen||document.webkitExitFullscreen).call(document); r&&r.catch&&r.catch(()=>{}); return 'exiting';}catch(e){return 'err'}})()") { [weak self] r, _ in
             if (r as? String) != "exiting", let w = self?.web.window, w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) }   // ⌘F 的窗口全屏: 绿色按钮退全屏
@@ -325,12 +340,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let a = NSAlert(); a.messageText = "确认"; a.informativeText = message; a.addButton(withTitle: "确定"); a.addButton(withTitle: "取消")
         completionHandler(a.runModal() == .alertFirstButtonReturn)
-    }
-    @objc func toggleNativeFS() {
-        let on = !UserDefaults.standard.bool(forKey: "nativeFS")
-        UserDefaults.standard.set(on, forKey: "nativeFS")
-        if let item = (NSApp.mainMenu?.items.first { $0.submenu?.title == "播放" })?.submenu?.items.first { item.state = on ? .on : .off }
-        web.evaluateJavaScript("try{localStorage.nativeFS='\(on ? 1 : 0)';}catch(e){}", completionHandler: nil)
     }
     @objc func setServer() {
         let alert = NSAlert(); alert.messageText = "服务器地址"; alert.informativeText = "留空 = 本机服务(start.sh); 填 http://192.168.11.120:8788 则直连服务器(不拉本地服务)。\n可带凭据 http://用户:密码@192.168.11.120:8788, 这样 Basic Auth 不再弹框。重启后生效。"

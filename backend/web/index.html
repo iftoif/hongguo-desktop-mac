@@ -49,8 +49,14 @@
   #dm { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
   /* 容器全屏时左上角给一个明确的退出按钮(Esc 之外的退路; 系统绿色按钮在 WebKit 全屏窗口里不可靠) */
   #exitfs { display:none; }
-  #player:fullscreen #exitfs, #player:-webkit-full-screen #exitfs { display:block; position:absolute; left:12px; top:12px; z-index:5; width:36px; height:36px; border-radius:50%; border:1px solid rgba(255,255,255,.35); background:rgba(0,0,0,.55); color:#fff; font-size:18px; line-height:34px; text-align:center; cursor:pointer; opacity:.75; }
-  #player:fullscreen #exitfs:hover, #player:-webkit-full-screen #exitfs:hover { opacity:1; }
+  #player.cssfs { position:fixed; inset:0; z-index:9999; max-height:none; border-radius:0; margin:0; }
+  #player.cssfs video { width:100%; height:100%; max-height:none; object-fit:contain; background:#000; }
+  body.hgfs { overflow:hidden; }
+  #np { position:absolute; left:56px; top:12px; z-index:5; font-size:13px; color:#e6e6e6; background:rgba(0,0,0,.45); padding:3px 9px; border-radius:4px; opacity:0; transition:opacity .4s; pointer-events:none; max-width:70%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #np.show { opacity:1; }
+  #player.cssfs #exitfs, #player:fullscreen #exitfs, #player:-webkit-full-screen #exitfs { display:block; position:absolute; left:12px; top:12px; z-index:5; width:36px; height:36px; border-radius:50%; border:1px solid rgba(255,255,255,.35); background:rgba(0,0,0,.55); color:#fff; font-size:18px; line-height:34px; text-align:center; cursor:pointer; opacity:.75; }
+  #player.cssfs #exitfs:hover, #player:fullscreen #exitfs:hover, #player:-webkit-full-screen #exitfs:hover { opacity:1; }
+  #player.cssfs #np, #player:fullscreen #np, #player:-webkit-full-screen #np { opacity:1; }   // 全屏时常显: 第几集
   #dm span { position:absolute; left:100%; white-space:nowrap; font-size:18px; font-weight:600; color:#fff;
     text-shadow:0 0 2px #000,0 1px 2px #000; will-change:transform; }
   .cm { border-top:1px solid #333; padding:8px 0; font-size:13px; display:flex; gap:10px; }
@@ -262,7 +268,7 @@ function cards(list){
 }
 
 const modal=document.getElementById('modal'), box=document.getElementById('box');
-function closeModal(){ modal.style.display='none'; playSeq++; fsKick++; dropPrefetch(); stopDanmaku(); if(videoEl){ try{ videoEl.pause(); }catch(e){} } }
+function closeModal(){ if(isCssFs()) exitCssFs(true); modal.style.display='none'; playSeq++; fsKick++; dropPrefetch(); stopDanmaku(); if(videoEl){ try{ videoEl.pause(); }catch(e){} } }
 modal.onclick = e => { if(e.target===modal) closeModal(); };
 let curEps=[], curId=null, curVid=null, openSeq=0;
 async function openSeries(sid, title){
@@ -349,7 +355,7 @@ async function loadRelated(sid){
 let videoEl=null, playerEl=null;
 function ensurePlayer(p){
   if(videoEl && document.body.contains(videoEl)) return videoEl;
-  p.innerHTML = `<div id="player"><video id="hgv" controls playsinline preload="metadata"></video><div id="dm"></div><button id="exitfs" title="退出全屏(Esc)" onclick="toggleFull()">⤢</button>
+  p.innerHTML = `<div id="player"><video id="hgv" controls playsinline preload="metadata"></video><div id="dm"></div><button id="exitfs" title="退出全屏(Esc)" onclick="toggleFull()">⤢</button><div id="np"></div>
       <div id="pmsg" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#eee;font-size:14px"></div></div>
     <div id="pctl" style="margin:4px 0"></div><div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>`;
   videoEl=document.getElementById('hgv'); playerEl=document.getElementById('player');
@@ -358,15 +364,30 @@ function ensurePlayer(p){
 }
 function pmsg(t){ const m=document.getElementById('pmsg'); if(!m) return; if(!t){ m.style.display='none'; return; } m.textContent=t; m.style.display='flex'; }
 function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent=t; }
-function isFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+const HGAPP = !!window.HGApp;   // App(WKWebView 壳)在文档开始时注入: 全屏走"窗口全屏 + 容器铺满", 不走 WebKit 元素全屏
+function isElemFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+function isCssFs(){ return !!(playerEl && playerEl.classList.contains('cssfs')); }
+function isFull(){ return isElemFull() || isCssFs(); }
+function enterCssFs(post){ if(!playerEl) return; playerEl.classList.add('cssfs'); document.body.classList.add('hgfs'); showNp(); if(post && HGAPP && window.webkit?.messageHandlers?.hg) webkit.messageHandlers.hg.postMessage({cmd:'fs', on:true}); }
+function exitCssFs(post){ if(playerEl) playerEl.classList.remove('cssfs'); document.body.classList.remove('hgfs'); if(post && HGAPP && window.webkit?.messageHandlers?.hg) webkit.messageHandlers.hg.postMessage({cmd:'fs', on:false}); }
+// App 窗口全屏状态变化(⌘F / 绿色按钮 / Esc 由系统处理) → 页面跟着铺满/还原
+window.hgWindowFs = on => { if(on){ if(!isCssFs() && playerEl && videoEl && modal.style.display !== 'none') enterCssFs(false); } else if(isCssFs()) exitCssFs(false); };
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && isCssFs() && !isElemFull()){ exitCssFs(true); } });
+let curEpIdx = 0, npTimer = null;
+function showNp(){   // "剧名 · 第 N 集 / 总集数": 窗口模式起播后显示 5 秒, 全屏时常显
+  const n = document.getElementById('np'); if(!n) return;
+  n.textContent = (curTitle ? curTitle + ' · ' : '') + '第 ' + curEpIdx + ' 集' + (curEps.length ? ' / ' + curEps.length + ' 集' : '');
+  n.classList.remove('show'); void n.offsetWidth; n.classList.add('show');
+  clearTimeout(npTimer); npTimer = setTimeout(() => n.classList.remove('show'), 5000);
+}
 // ---- 全屏"暂停久了恢复后画面卡死"自愈: 起播后 2s 内没有新视频帧就重新挂载图层, 再不行退出容器全屏 ----
 // (WebKit 在容器全屏里, 页面本身被全屏窗口遮住; 暂停久后恢复时 DOM/媒体状态都是 Playing 但画面不刷新)
 // 只在"媒体已就绪(readyState>=3)、没在 seek、没 ended"时才判定为卡死, 避免把加载/拖动误判。
 let fsKick = 0;
 function watchResume(v){
-  if(!v || !('requestVideoFrameCallback' in v) || !isFull()) return;
+  if(!v || !('requestVideoFrameCallback' in v) || !isElemFull()) return;   // 只盯 WebKit 元素全屏; App 的 CSS 全屏不经全屏窗口, 没这个问题
   const my = ++fsKick; let got = false; const tick = () => { got = true; };
-  const still = () => my === fsKick && isFull() && v === videoEl && v.isConnected && !v.paused && !v.ended && !v.error && !v.seeking && v.readyState >= 3 && !got;
+  const still = () => my === fsKick && isElemFull() && v === videoEl && v.isConnected && !v.paused && !v.ended && !v.error && !v.seeking && v.readyState >= 3 && !got;
   const exitFs = () => { if(isFull()){ try{ const r = (document.exitFullscreen||document.webkitExitFullscreen).call(document); r && r.catch && r.catch(()=>{}); }catch(e){} } };
   v.requestVideoFrameCallback(tick);
   setTimeout(()=>{ if(!still()) return; console.warn('[hg] 全屏恢复后无新帧 → 重新插入 video');
@@ -379,15 +400,20 @@ function watchResume(v){
 }
 function toggleFull(){
   try{
+    // App: 全屏 = 窗口全屏 + 播放器容器铺满(CSS)。不进 WebKit 的元素全屏窗口——那条路在 WKWebView 里"暂停久了再恢复"
+    // 会只出声不出画(全屏窗口的图层不刷新), 只能退出全屏才恢复。窗口全屏里视频一直在同一个 WKWebView 图层树里, 没这个问题。
+    if(HGAPP){ if(isCssFs()) exitCssFs(true); else enterCssFs(true); return; }
     // 先退出当前处于的任一种全屏, 再按设置决定进入哪种
     if(videoEl && videoEl.webkitDisplayingFullscreen){ videoEl.webkitExitFullscreen(); return; }
-    if(isFull()){ try{ const r = (document.exitFullscreen||document.webkitExitFullscreen).call(document); r && r.catch && r.catch(()=>{}); }catch(e){} return; }
-    // 可选: 原生视频全屏(App 菜单里勾选) —— 不带弹幕, 但走 Safari 同款 AVPlayer 全屏通道, 最稳
+    if(isCssFs()){ exitCssFs(false); return; }
+    if(isElemFull()){ try{ const r = (document.exitFullscreen||document.webkitExitFullscreen).call(document); r && r.catch && r.catch(()=>{}); }catch(e){} return; }
+    // 可选: 原生视频全屏 —— 不带弹幕, 走 Safari 同款 AVPlayer 全屏通道
     if(localStorage.nativeFS==='1' && videoEl && videoEl.webkitSupportsFullscreen){ videoEl.webkitEnterFullscreen(); return; }
-    // 优先容器全屏(弹幕可见); 浏览器不让容器全屏时退回视频自身全屏
+    // 优先容器全屏(弹幕可见); 浏览器不让容器全屏(无手势/被策略拒)时退回"容器铺满窗口"(Esc 退出), 再不行退回视频自身全屏
     const req = playerEl.requestFullscreen || playerEl.webkitRequestFullscreen;
-    if(req) req.call(playerEl).catch?.(()=>{}); else if(videoEl.webkitEnterFullscreen) videoEl.webkitEnterFullscreen();
-  }catch(e){}
+    if(req){ const r = req.call(playerEl); if(r && r.then) r.then(()=>{ if(!isElemFull()) enterCssFs(false); }).catch(()=>{ enterCssFs(false); }); }   // 老的 webkit 前缀版不返回 promise
+    else if(videoEl.webkitEnterFullscreen) videoEl.webkitEnterFullscreen(); else enterCssFs(false);
+  }catch(e){ try{ enterCssFs(false); }catch(_){} }
 }
 // 下一集的集号: 按 idx 在 curEps 里的位置找(不假设集号从 1 连续编号); 没有下一集返回 null
 function nextIdx(i){ const p=curEps.findIndex(e=>Number(e.index)===i); return p>=0 && p+1<curEps.length ? Number(curEps[p+1].index) : null; }
@@ -431,7 +457,7 @@ async function playEp(idx){
   const seq = ++playSeq, sid = curId;
   if(epAbort){ try{ epAbort.abort(); }catch(e){} } epAbort = new AbortController();
   const ac = epAbort;
-  let v=ensurePlayer(p); markEp(idx);
+  let v=ensurePlayer(p); markEp(idx); curEpIdx = idx; showNp();
   // 预加载的正好是这一集(同剧/同清晰度/没出错)且不在原生视频全屏(原生全屏绑在元素上, 换元素会退出)才采用; 否则丢弃
   const canAdopt = !!(pfNext && pfNext.idx === idx && pfNext.seriesId === sid && pfNext.quality === QUALITY && !pfNext.el.error && !(v.webkitDisplayingFullscreen));
   if(!canAdopt) dropPrefetch();

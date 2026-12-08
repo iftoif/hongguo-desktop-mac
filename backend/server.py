@@ -572,7 +572,7 @@ def api_related(series_id: str):
     if not re.fullmatch(r"[0-9]{8,24}", str(series_id or "")):
         raise HTTPException(400, "Invalid series id")
     try:
-        return {"series_id": series_id, "items": H.related(series_id)[:24], "seasons": H.seasons(series_id)[:12]}
+        return {"series_id": series_id, "items": H.related(series_id)[:24], "seasons": H.seasons(series_id)[:60]}   # 季列表给详情页"选季"用, 不截到 12
     except getattr(H, "CoreError", ()) as e:
         raise HTTPException(502, f"related失败(go引擎): {e}")
 

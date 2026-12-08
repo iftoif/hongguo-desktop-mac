@@ -68,6 +68,10 @@
   .cm img { width:32px; height:32px; border-radius:50%; background:#333; flex:none; }
   .cm .a { color:#999; font-size:12px; } .cm .x { color:#ddd; margin-top:2px; word-break:break-all; }
   .rel { display:flex; gap:10px; overflow-x:auto; padding:6px 0; }
+  #seasons { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 2px; }
+  .sn { padding:4px 10px; border-radius:6px; background:#2a2a2a; cursor:pointer; font-size:12px; color:#ddd; border:1px solid transparent; }
+  .sn:hover { background:#3a3a3a; }
+  .sn.cur { background:#ff6b35; color:#fff; }   /* 当前季 */
   .rel .card { width:110px; flex:none; }
   .fav.on { background:#ff6b35; color:#fff; }
 </style>
@@ -286,6 +290,7 @@ async function openSeries(sid, title){
     box.innerHTML = `<span class="close" onclick="closeModal()">×</span>
       <h2 style="margin:0 0 6px">${esc(m.title)} <button class="fav" id="favb" onclick="acctFav(this)" title="${acct&&acct.loggedIn?'收藏同步到手机红果账号':'需先登录'}" ${acct&&acct.loggedIn?'':'disabled style="opacity:.5"'}>♥ 收藏</button></h2>
       <div class="m" style="color:#999">${esc(m.status)} · ${esc(m.episode_cnt)}集 · ${(Number(m.play_cnt)||0)/10000|0}万播放 · ${esc((m.category||[]).join('/'))}</div>
+      <div id="seasons"></div>
       <p style="font-size:13px;color:#bbb">${esc(String(m.intro||'').slice(0,160))}</p>
       <div class="row">范围: <input id="rng" placeholder="如 1-10 / all" value="all" style="width:110px">
         <button onclick="copyLinks()" title="每集的可播地址(/stream)">📋 复制直链(批量)</button>
@@ -301,6 +306,7 @@ async function openSeries(sid, title){
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
     loadResume(sid, oseq);   // 上次看到第几集 → 横幅"继续播放" + 集号描边
+    loadSeasons(sid, oseq);   // 所有季(多季剧才显示), 点哪季就切到哪季
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
     document.getElementById('rate').onchange = e => { RATE = parseFloat(e.target.value)||1; localStorage.hqrate = RATE; [videoEl, pfNext&&pfNext.el].forEach(v=>{ try{ if(v) v.playbackRate = RATE; }catch(_){}}); };
     document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
@@ -348,11 +354,29 @@ async function loadComments(sid){
       <div><div class="a">${esc(c.author||'匿名')} · ${esc(c.likes||0)}👍${c.created?` · ${new Date(c.created*1000).toLocaleDateString()}`:''}${c.t?` · ${Math.floor(c.t/60)}:${String(Math.floor(c.t%60)).padStart(2,'0')}`:''}</div><div class="x">${esc(c.text||'')}</div></div></div>`).join('');
   }catch(e){ host.innerHTML=''; }
 }
+// 所有季: 来自核心 /series/seasons(经 /related.seasons)。多季才显示; 标签 = 标题去掉各季公共前缀(如"第七季"), 点哪季切哪季; 当前季高亮
+async function loadSeasons(sid, oseq){
+  const host = document.getElementById('seasons'); if(!host) return;
+  let r = null;
+  try{ r = await get('/related', {series_id: sid}); }catch(e){ return; }
+  if(oseq !== openSeq || curId !== sid || !document.getElementById('seasons')) return;   // 期间换剧/关面板
+  const ss = (r && r.seasons || []).filter(x => x && x.series_id);
+  if(ss.length < 2){ host.innerHTML = ''; return; }
+  let pre = ss[0].title || '';
+  for(const x of ss){ let i = 0; while(i < pre.length && i < (x.title||'').length && pre[i] === x.title[i]) i++; pre = pre.slice(0, i); }   // 公共前缀
+  host.innerHTML = '<span style="font-size:12px;color:#999;align-self:center;margin-right:2px">选季:</span>' + ss.map(x => {
+    const lab = (x.title || '').slice(pre.length).trim() || (x.title || '季');
+    const cur = String(x.series_id) === String(sid);
+    return `<div class="sn${cur?' cur':''}" title="${esc(x.title||'')}" data-sid="${esc(x.series_id)}" data-title="${esc(x.title||'')}" onclick="openSeries(this.dataset.sid, this.dataset.title)">${cur ? '▶ ' : ''}${esc(lab)}</div>`;   // 标题走 dataset: 含引号也不怕
+  }).join('');
+}
 async function loadRelated(sid){
   const host=document.getElementById('rel'); if(!host||ENGINE!=='go') { if(host) host.innerHTML=''; return; }
-  try{ const r=await get('/related',{series_id:sid}); if(curId!==sid) return; const items=[...(r.items||[]), ...(r.seasons||[])];
+  try{ const r=await get('/related',{series_id:sid}); if(curId!==sid) return;
+    const sn = new Set((r.seasons||[]).map(x => String(x.series_id))); const items=[...(r.items||[])].filter(it => !sn.has(String(it.series_id)));   // 同一部剧的其他季已在"选季"里, 这里不重复
     host.innerHTML=''; items.slice(0,18).forEach(it=>{ const d=document.createElement('div'); d.className='card';
-      d.innerHTML=`<img class="cover" src="${it.cover?'/img?url='+encodeURIComponent(it.cover):''}" onerror="this.style.opacity=.15"><div class="info"><div class="t" style="font-size:12px">${esc(it.title||'')}</div></div>`;
+      // 封面是绝对定位(.card .cover), 必须有 .ph 占位块把卡片撑到 3:4, 否则卡片只剩标题高度、海报被裁掉
+      d.innerHTML=`<div class="ph">${esc((it.title||'?').slice(0,1))}</div><img class="cover" src="${it.cover?'/img?url='+encodeURIComponent(it.cover):''}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"><div class="info"><div class="t" style="font-size:12px" title="${esc(it.title||'')}">${esc(it.title||'')}</div></div>`;
       d.onclick=()=>openSeries(it.series_id,it.title); host.appendChild(d); });
     if(!items.length) host.innerHTML='<span style="color:#666">无</span>';
   }catch(e){ host.innerHTML=''; }

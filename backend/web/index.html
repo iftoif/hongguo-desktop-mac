@@ -61,8 +61,8 @@
   #np.show { opacity:1; }
   #player.cssfs #exitfs, #player:fullscreen #exitfs, #player:-webkit-full-screen #exitfs { display:block; position:absolute; left:12px; top:12px; z-index:5; width:36px; height:36px; border-radius:50%; border:1px solid rgba(255,255,255,.35); background:rgba(0,0,0,.55); color:#fff; font-size:18px; line-height:34px; text-align:center; cursor:pointer; opacity:.75; }
   #player.cssfs #exitfs:hover, #player:fullscreen #exitfs:hover, #player:-webkit-full-screen #exitfs:hover { opacity:1; }
-  #player.cssfs #np, #player:fullscreen #np, #player:-webkit-full-screen #np { opacity:1; }   // 全屏时常显: 第几集
-  #dm span { position:absolute; left:100%; white-space:nowrap; font-size:18px; font-weight:600; color:#fff;
+  #player.cssfs #np, #player:fullscreen #np, #player:-webkit-full-screen #np { opacity:1; }   /* 全屏时常显: 第几集 */
+  #dm span { position:absolute; left:100%; white-space:nowrap; font-size:var(--dmfs, 18px); font-weight:600; color:#fff; opacity:var(--dmop, 1);
     text-shadow:0 0 2px #000,0 1px 2px #000; will-change:transform; }
   .cm { border-top:1px solid #333; padding:8px 0; font-size:13px; display:flex; gap:10px; }
   .cm img { width:32px; height:32px; border-radius:50%; background:#333; flex:none; }
@@ -298,7 +298,15 @@ async function openSeries(sid, title){
         <label style="font-size:12px"><input type="checkbox" id="epcov"> 含封面</label>
         <label style="font-size:12px">清晰度 <select id="qual" style="padding:4px 6px">${['1080P','720P','540P','480P','360P'].map(x=>`<option ${x===QUALITY?'selected':''}>${x}</option>`).join('')}</select></label>
         <label style="font-size:12px">倍速 <select id="rate" style="padding:4px 6px">${[0.5,0.75,1,1.25,1.5,2,3].map(x=>`<option value="${x}" ${Math.abs(x-RATE)<0.01?'selected':''}>${x}x</option>`).join('')}</select></label>
-        <label style="font-size:12px"><input type="checkbox" id="dmsw" ${localStorage.hqdm==='0'?'':'checked'}> 弹幕</label></div>
+        <label style="font-size:12px"><input type="checkbox" id="dmsw" ${localStorage.hqdm==='0'?'':'checked'}> 弹幕</label>
+        <span style="position:relative;display:inline-flex;align-items:center">
+          <button id="dmcfg" title="弹幕设置: 字号 / 显示区域 / 透明度" style="padding:4px 8px">⚙</button>
+          <div id="dmopt" style="display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:50;background:#2a2a2a;border:1px solid #444;border-radius:8px;padding:10px 12px;width:240px;font-size:12px;color:#ccc;box-shadow:0 6px 24px rgba(0,0,0,.5)">
+            <div style="margin-bottom:8px">字号 <output id="dmfs_o" style="color:#ff6b35"></output><br><input type="range" id="dmfs" min="14" max="36" step="1" style="width:100%"></div>
+            <div style="margin-bottom:8px">显示区域(从顶部往下) <output id="dmarea_o" style="color:#ff6b35"></output><br><input type="range" id="dmarea" min="25" max="100" step="25" style="width:100%"></div>
+            <div>透明度 <output id="dmop_o" style="color:#ff6b35"></output><br><input type="range" id="dmop" min="0.3" max="1" step="0.1" style="width:100%"></div>
+          </div>
+        </span></div>
       <div id="resume"></div>
       <div class="hint" id="hint"></div>
       <div id="prog"></div>
@@ -310,6 +318,7 @@ async function openSeries(sid, title){
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
     document.getElementById('rate').onchange = e => { RATE = parseFloat(e.target.value)||1; localStorage.hqrate = RATE; [videoEl, pfNext&&pfNext.el].forEach(v=>{ try{ if(v) v.playbackRate = RATE; }catch(_){}}); };
     document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
+    setupDmCfg();
     document.getElementById('hint').textContent = (ENGINE==='go')
       ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
       : '复制的直链(/stream)粘到 IDM/迅雷 可保存为 MP4。点集号可单集操作。';
@@ -321,6 +330,24 @@ async function copyText(t){ try{ await navigator.clipboard.writeText(t); return 
 
 // ---- 弹幕(本地维护, Go 引擎) ----
 let dmTimer=null, dmItems=[], dmSeq=0;
+// 弹幕可调: 字号(px) / 显示区域(从顶部往下的百分比) / 透明度 —— 记在 localStorage, 起播时立即生效
+let DMFS = Math.min(36, Math.max(14, parseFloat(localStorage.hqdmfs) || 18));
+let DMAREA = Math.min(100, Math.max(25, parseFloat(localStorage.hqdmarea) || 100));
+let DMOP = Math.min(1, Math.max(0.3, parseFloat(localStorage.hqdmop) || 1));
+function applyDmStyle(){ const r = document.documentElement.style; r.setProperty('--dmfs', DMFS + 'px'); r.setProperty('--dmop', DMOP); }
+applyDmStyle();
+function setupDmCfg(){
+  const btn = document.getElementById('dmcfg'), pop = document.getElementById('dmopt'); if(!btn || !pop) return;
+  const fs = document.getElementById('dmfs'), area = document.getElementById('dmarea'), op = document.getElementById('dmop');
+  const paint = () => { document.getElementById('dmfs_o').textContent = DMFS + 'px'; document.getElementById('dmarea_o').textContent = '顶部 ' + DMAREA + '%'; document.getElementById('dmop_o').textContent = Math.round(DMOP * 100) + '%'; };
+  fs.value = DMFS; area.value = DMAREA; op.value = DMOP; paint();
+  fs.oninput = () => { DMFS = +fs.value; localStorage.hqdmfs = DMFS; applyDmStyle(); paint(); };
+  area.oninput = () => { DMAREA = +area.value; localStorage.hqdmarea = DMAREA; paint(); };
+  op.oninput = () => { DMOP = +op.value; localStorage.hqdmop = DMOP; applyDmStyle(); paint(); };
+  const hide = () => { pop.style.display = 'none'; };
+  btn.onclick = e => { e.stopPropagation(); const show = pop.style.display === 'none'; pop.style.display = show ? 'block' : 'none'; if(show) setTimeout(() => document.addEventListener('click', hide, {once:true}), 0); };   // 点面板外面收起(一次性监听, 不堆积)
+  pop.onclick = e => e.stopPropagation();
+}
 function stopDanmaku(){ dmSeq++; if(dmTimer){ clearTimeout(dmTimer); dmTimer=null; } const d=document.getElementById('dm'); if(d) d.innerHTML=''; }
 function startDanmaku(vid){
   stopDanmaku(); const dseq=dmSeq; if(ENGINE!=='go' || localStorage.hqdm==='0') return;
@@ -333,7 +360,7 @@ function startDanmaku(vid){
     while(advanced && dmItems.length){ advanced=false;
       const it=dmItems[0];
       if(it.t <= now+0.05){ dmItems.shift();
-        if(now - it.t < 1.5){ const s=document.createElement('span'); s.textContent=it.text; s.style.top=(6+Math.random()*80)+'%';
+        if(now - it.t < 1.5){ const s=document.createElement('span'); s.textContent=it.text; s.style.top=(3+Math.random()*Math.max(3, DMAREA-12))+'%';   // 落点在用户设的显示区域内
           wrap.appendChild(s); const dur=9000+Math.random()*2000;
           s.animate([{transform:`translateX(0)`},{transform:`translateX(-${W+s.offsetWidth+20}px)`}],{duration:dur,easing:'linear'}).onfinish=()=>s.remove(); }
         advanced=true;

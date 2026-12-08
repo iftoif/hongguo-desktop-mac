@@ -247,6 +247,25 @@ def register(app):
                     "favoritesOk": False, "error": str(e)}
         return _library_view(snap, limit)
 
+    @app.get("/desktop/account/progress")
+    def desktop_account_progress_get(series_id: str = Query(..., max_length=40)):
+        """只读: 某剧在本地库(含已合并的云端历史)里的观看进度 —— 详情页"继续播放"用。不触发同步, 不等锁。"""
+        sid = _sid(series_id)
+        try:
+            snap = EG.library_snapshot()
+        except EG.CoreError as e:
+            raise HTTPException(502, str(e))
+        for e in snap.get("entries") or []:
+            d = e.get("drama") or {}
+            if str(d.get("series_id") or e.get("series_id") or "") != sid:
+                continue
+            if not e.get("last_played_at"):
+                continue
+            return {"ok": True, "episode": int(e.get("episode") or 0), "position": int(e.get("position") or 0),
+                    "duration": int(e.get("duration") or 0), "total": int(d.get("episode_count") or 0),
+                    "updatedAt": int(e.get("last_played_at") or 0), "completed": bool(e.get("completed"))}
+        return {"ok": False}
+
     @app.post("/desktop/account/progress")
     def desktop_account_progress(series_id: str = Query(...), ep: int = Query(..., ge=1, le=10000),
                                  total: int = Query(0, ge=0, le=100000),

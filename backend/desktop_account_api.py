@@ -135,6 +135,19 @@ def register(app):
             "error": history.get("error") or favorites.get("error") or "",
         }
 
+    @app.get("/desktop/account/progress")
+    def desktop_account_progress_get(series_id: str = Query(..., max_length=40)):
+        """只读: 某剧的观看进度(回退引擎: 云端历史里查) —— 详情页"继续播放"用。"""
+        sid = _sid(series_id)
+        h = A.remote_history(limit=200)
+        for it in h.get("items") or []:
+            if str(it.get("seriesId") or "") != sid:
+                continue
+            ep = int(it.get("episode") or 0)
+            return {"ok": True, "episode": ep, "position": int(it.get("position") or 0),
+                    "duration": 0, "total": 0, "updatedAt": 0, "completed": False}
+        return {"ok": False, "error": h.get("error") or ""}
+
     @app.post("/desktop/account/progress")
     def desktop_account_progress(series_id: str = Query(...), ep: int = Query(..., ge=1, le=100000),
                                  total: int = Query(0, ge=0, le=100000),

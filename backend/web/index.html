@@ -35,6 +35,11 @@
   .eps { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
   .ep { width:42px; height:34px; display:flex; align-items:center; justify-content:center; background:#2a2a2a; border-radius:5px; cursor:pointer; font-size:13px; }
   .ep:hover,.ep.sel { background:#ff6b35; }
+  .ep.seen { box-shadow: 0 0 0 2px #ffc23d inset; }   /* 上次看到的集 */
+  #resume { display:flex; align-items:center; gap:12px; margin:8px 0 2px; padding:8px 12px; border-radius:8px; background:#2b2318; border:1px solid #5a4520; font-size:13px; color:#f1d9a8; }
+  #resume:empty { display:none; }
+  #resume button { background:#ff6b35; border:none; color:#fff; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
+  #resume .sub { color:#bba77a; }
   .row { display:flex; gap:8px; align-items:center; margin:10px 0; flex-wrap:wrap; }
   #prog { font-size:13px; color:#9c9; white-space:pre-wrap; }
   .close { float:right; cursor:pointer; color:#888; font-size:22px; }
@@ -289,11 +294,13 @@ async function openSeries(sid, title){
         <label style="font-size:12px">清晰度 <select id="qual" style="padding:4px 6px">${['1080P','720P','540P','480P','360P'].map(x=>`<option ${x===QUALITY?'selected':''}>${x}</option>`).join('')}</select></label>
         <label style="font-size:12px">倍速 <select id="rate" style="padding:4px 6px">${[0.5,0.75,1,1.25,1.5,2,3].map(x=>`<option value="${x}" ${Math.abs(x-RATE)<0.01?'selected':''}>${x}x</option>`).join('')}</select></label>
         <label style="font-size:12px"><input type="checkbox" id="dmsw" ${localStorage.hqdm==='0'?'':'checked'}> 弹幕</label></div>
+      <div id="resume"></div>
       <div class="hint" id="hint"></div>
       <div id="prog"></div>
       <div class="eps">${curEps.map(e=>{ const i=Number(e.index); return `<div class="ep" id="ep${i}" onclick="playEp(${i})" title="${esc(String(e.title||'').slice(0,20))}">${i}</div>`; }).join('')}</div>
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
+    loadResume(sid, oseq);   // 上次看到第几集 → 横幅"继续播放" + 集号描边
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
     document.getElementById('rate').onchange = e => { RATE = parseFloat(e.target.value)||1; localStorage.hqrate = RATE; [videoEl, pfNext&&pfNext.el].forEach(v=>{ try{ if(v) v.playbackRate = RATE; }catch(_){}}); };
     document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
@@ -417,6 +424,22 @@ function toggleFull(){
 }
 // 下一集的集号: 按 idx 在 curEps 里的位置找(不假设集号从 1 连续编号); 没有下一集返回 null
 function nextIdx(i){ const p=curEps.findIndex(e=>Number(e.index)===i); return p>=0 && p+1<curEps.length ? Number(curEps[p+1].index) : null; }
+function fmtT(sec){ sec = Math.max(0, Math.floor(sec||0)); const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s2 = sec%60; return (h? h+':'+String(m).padStart(2,'0') : m) + ':' + String(s2).padStart(2,'0'); }
+// 上次观看进度(本地库, 含已合并的云端历史): 有 → 横幅"▶ 继续播放 第 N 集" + 该集描边并滚到可见; 没有 → 不显示
+async function loadResume(sid, oseq){
+  const host = document.getElementById('resume'); if(!host) return;
+  let r = null;
+  try{ r = await get('/desktop/account/progress', {series_id: sid}); }catch(e){ return; }
+  if(oseq !== openSeq || curId !== sid || !document.getElementById('resume')) return;   // 期间换剧/关面板
+  if(!r || !r.ok || !(r.episode >= 1) || r.episode > curEps.length){ host.innerHTML = ''; return; }
+  const ep = Number(r.episode), pos = Number(r.position)||0, dur = Number(r.duration)||0, total = curEps.length;
+  const done = !!r.completed || (dur > 0 && pos >= dur - 5);
+  const playEpNo = done ? Math.min(ep + 1, total) : ep;   // 上次那集看完了 → 继续播下一集(最后一集就重播它)
+  const el = document.getElementById('ep' + ep); if(el){ el.classList.add('seen'); el.title = '上次看到这里'; try{ el.scrollIntoView({block:'center'}); }catch(_){} }
+  host.innerHTML = `<span>▶ 上次看到第 ${ep} 集${!done && pos > 0 ? ` <span class="sub">(${fmtT(pos)}${dur ? ' / ' + fmtT(dur) : ''})</span>` : done ? ' <span class="sub">(已看完)</span>' : ''}</span>` +
+    `<button onclick="playEp(${playEpNo}, ${done ? 0 : pos})">${done && ep < total ? '继续播放 第 ' + (ep + 1) + ' 集' : done ? '重播 第 ' + ep + ' 集' : '继续播放'}</button>` +
+    (done && ep < total ? '' : '');
+}
 function markEp(idx){ document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel'); }
 
 // ---- 下一集预加载: 当前集起播几秒后, 用一个隐藏 <video preload=auto> 把下一集整段拉进浏览器缓冲 ----
@@ -452,7 +475,7 @@ function srcIs(v, sid, vid, quality){
   try{ const sp = new URL(v.src).searchParams; return sp.get('vid') === String(vid) && sp.get('series_id') === String(sid) && sp.get('quality') === String(quality); }catch(e){ return false; }
 }
 
-async function playEp(idx){
+async function playEp(idx, resumePos){
   const p=document.getElementById('prog'); if(!p) return;
   const seq = ++playSeq, sid = curId;
   if(epAbort){ try{ epAbort.abort(); }catch(e){} } epAbort = new AbortController();
@@ -481,6 +504,10 @@ async function playEp(idx){
     fsKick++;   // 新的一集: 之前的全屏看门狗作废
     v.onplay = ()=>watchResume(v);   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈
     try{ v.playbackRate = RATE; }catch(_){}   // 倍速跟随记忆(切集/换元素后也要重新套上)
+    if(resumePos > 0){   // "继续播放": 跳到上次位置(离结尾不到 10 秒就不跳了, 直接从头)
+      const seek = () => { try{ if(isFinite(v.duration) && resumePos < v.duration - 10){ v.currentTime = resumePos; pmsg('第' + idx + '集 · 从 ' + fmtT(resumePos) + ' 继续'); } }catch(_){} };
+      if(v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once:true});
+    }
     v.play().catch(err => {   // 只有"未静音自动播放被拦"才退回静音起播; AbortError(切集/暂停导致的取消)不能误处理成静音
       if(err && err.name === 'NotAllowedError' && seq === playSeq && v === videoEl){ v.muted = true; v.play().catch(()=>{}); }
     });

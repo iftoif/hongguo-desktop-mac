@@ -58,7 +58,9 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customCb;
     private SharedPreferences sp;
     private boolean inFs;
-    private final ArrayList<HttpAuthHandler> pendingAuth = new ArrayList<>();
+    private AlertDialog settingsDlg;   // 只允许一个设置对话框(并发 401 以前会叠好几个)
+    private boolean backPending;       // 返回键的 JS 判断在途: 连按两下不重复处理
+    private int authTries;             // 本次加载里自动重试了几次凭据(防 401 死循环)
 
     @Override
     protected void onCreate(Bundle b) {
@@ -86,7 +88,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setSupportMultipleWindows(false);
         s.setUserAgentString(s.getUserAgentString() + " HGApp/1");   // 页面靠这个后缀识别"在壳里"(实测这台 WebView 的 UA 没有 wv 标记), 全屏走容器铺满
-        WebView.setWebContentsDebuggingEnabled(true);   // 自家用: adb forward 后可用 chrome://inspect / CDP 调页面(需要 adb 连到盒子)
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) WebView.setWebContentsDebuggingEnabled(true);   // 自装包是 debuggable: adb forward 后可 CDP 调页面; 正式(非 debug)包不开
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
         web.addJavascriptInterface(new Bridge(), "HGAndroid");
@@ -100,15 +102,29 @@ public class MainActivity extends Activity {
     }
     private String pendingSettingsMsg;
 
-    private String origin() {
-        String u = sp.getString("url", DEFAULT_URL);
-        try { Uri uri = Uri.parse(u); return uri.getScheme() + "://" + uri.getAuthority(); } catch (Exception e) { return DEFAULT_URL; }
+    // 精确比对 scheme + host + port(整数比较, 不用字符串前缀: "http://host:8788" + "@evil.com/" 这种 userinfo 花招能骗过 startsWith)
+    private boolean isSameOrigin(String url) {
+        try {
+            Uri a = Uri.parse(sp.getString("url", DEFAULT_URL)), b = Uri.parse(url);
+            int pa = a.getPort(), pb = b.getPort();
+            String ha = a.getHost(), hb = b.getHost();
+            if (ha == null || hb == null || b.getUserInfo() != null) return false;
+            return eq(a.getScheme(), b.getScheme()) && ha.equalsIgnoreCase(hb) && (pa == pb || (pa <= 0 && pb <= 0));
+        } catch (Exception e) { return false; }
+    }
+    private static boolean eq(String a, String b) { return a == null ? b == null : a.equalsIgnoreCase(b); }
+    private String serverHost() { try { return Uri.parse(sp.getString("url", DEFAULT_URL)).getHost(); } catch (Exception e) { return null; } }
+    // 凭据绑定到 origin: 用户只改地址不重输账号时, 旧密码不能跟着 Authorization 头发给新主机
+    private static String originOf(String url) {
+        try { Uri u = Uri.parse(url); if (u.getHost() == null || u.getScheme() == null) return ""; return u.getScheme().toLowerCase() + "://" + u.getHost().toLowerCase() + ":" + u.getPort(); } catch (Exception e) { return ""; }
     }
 
     private void load() {
         String url = sp.getString("url", DEFAULT_URL);
         String user = sp.getString("user", ""), pass = sp.getString("pass", "");
-        if (!user.isEmpty()) {
+        authTries = 0;
+        if (!sp.contains("cred_origin")) sp.edit().putString("cred_origin", user.isEmpty() ? "" : originOf(url)).apply();   // 旧版本存的配置: 按当前地址补记
+        if (!user.isEmpty() && originOf(url).equals(sp.getString("cred_origin", ""))) {
             String tok = android.util.Base64.encodeToString((user + ":" + pass).getBytes(), android.util.Base64.NO_WRAP);   // java.util.Base64 要 API 26, 老盒子没有
             java.util.Map<String, String> h = new java.util.HashMap<>();
             h.put("Authorization", "Basic " + tok);
@@ -149,12 +165,13 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (customView != null) { hideCustom(); return; }
-        web.evaluateJavascript("typeof isCssFs==='function' && isCssFs()", new android.webkit.ValueCallback<String>() {
-            @Override public void onReceiveValue(String v) {
-                if ("true".equals(v)) { web.evaluateJavascript("toggleFull()", null); return; }
-                web.evaluateJavascript("(function(){var m=document.getElementById('modal');if(m&&m.style.display!=='none'){closeModal();return 1;}return 0;})()", new android.webkit.ValueCallback<String>() {
-                    @Override public void onReceiveValue(String v2) { if (!"1".equals(v2)) MainActivity.super.onBackPressed(); }
-                });
+        if (web == null || backPending || isFinishing() || isDestroyed()) return;
+        backPending = true;
+        // 页面统一入口 hgBack(): 全屏 → 弹幕设置面板 → 详情页, 逐级退; 没有可退的再让系统退(退出 App)
+        web.evaluateJavascript("(typeof hgBack==='function' && hgBack()) === true", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String handled) {
+                backPending = false;
+                if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) MainActivity.super.onBackPressed();
             }
         });
     }
@@ -166,58 +183,77 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() { if (web != null) web.onPause(); super.onPause(); }
+    protected void onPause() { if (web != null) web.onPause(); setKeepScreen(false); super.onPause(); }
     @Override
     protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
     @Override
-    protected void onDestroy() { if (web != null) { root.removeView(web); web.destroy(); web = null; } super.onDestroy(); }
+    protected void onDestroy() {
+        if (settingsDlg != null) { try { settingsDlg.dismiss(); } catch (Exception ignored) {} settingsDlg = null; }
+        if (web != null) { hideCustom(); web.stopLoading(); web.removeJavascriptInterface("HGAndroid"); web.setWebChromeClient(null); web.setWebViewClient(new WebViewClient()); root.removeView(web); web.destroy(); web = null; }
+        super.onDestroy();
+    }
 
     // ---- 服务器设置(地址/账号/密码): 首次启动、菜单键、或服务器要登录时弹 ----
     private void showSettings(String msg, HttpAuthHandler handler) {
-        if (handler != null) pendingAuth.add(handler);
+        if (handler != null) { try { handler.cancel(); } catch (Exception ignored) {} }   // 调用方一律先 cancel: 保存后 load() 会整页重发
+        if (isFinishing() || isDestroyed()) return;
+        if (settingsDlg != null && settingsDlg.isShowing()) return;   // 已经开着: 不叠第二个
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         box.setPadding(pad, pad / 2, pad, 0);
         if (msg != null && !msg.isEmpty()) { TextView t = new TextView(this); t.setText(msg); t.setPadding(0, 0, 0, pad); box.addView(t); }
-        final NavEditText eUrl = new NavEditText(this); eUrl.setHint("服务器地址"); eUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUrl.setImeOptions(EditorInfo.IME_ACTION_NEXT); eUrl.setText(sp.getString("url", DEFAULT_URL)); eUrl.setSingleLine(true); box.addView(eUrl);
+        final NavEditText eUrl = new NavEditText(this); eUrl.setHint("服务器地址"); eUrl.setSingleLine(true); eUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUrl.setImeOptions(EditorInfo.IME_ACTION_NEXT); eUrl.setText(sp.getString("url", DEFAULT_URL)); box.addView(eUrl);   // setSingleLine 必须在 setInputType 前面: 它会把输入类型设的转换(如密码掩码)换掉
         // 用户名框关掉联想(NO_SUGGESTIONS): 联想弹窗会抢走窗口焦点, 遥控器方向键就卡死在输入框里(模拟器实测)
-        final NavEditText eUser = new NavEditText(this); eUser.setHint("用户名"); eUser.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUser.setImeOptions(EditorInfo.IME_ACTION_NEXT); eUser.setText(sp.getString("user", "")); eUser.setSingleLine(true); box.addView(eUser);
-        final NavEditText ePass = new NavEditText(this); ePass.setHint("密码"); ePass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); ePass.setImeOptions(EditorInfo.IME_ACTION_DONE); ePass.setText(sp.getString("pass", "")); ePass.setSingleLine(true); box.addView(ePass);
+        final NavEditText eUser = new NavEditText(this); eUser.setHint("用户名"); eUser.setSingleLine(true); eUser.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUser.setImeOptions(EditorInfo.IME_ACTION_NEXT); eUser.setText(sp.getString("user", "")); box.addView(eUser);
+        final NavEditText ePass = new NavEditText(this); ePass.setHint("密码"); ePass.setSingleLine(true); ePass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); ePass.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance()); ePass.setImeOptions(EditorInfo.IME_ACTION_DONE); ePass.setText(sp.getString("pass", "")); box.addView(ePass);   // 以前 setSingleLine 在后把掩码冲掉了: 密码在电视上明文显示
         AlertDialog dlg = new AlertDialog.Builder(this)
             .setTitle("红果短剧 · 服务器设置")
             .setView(box)
-            .setPositiveButton("保存", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int w) {
-                    String url = eUrl.getText().toString().trim();
-                    if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://" + url;
-                    sp.edit().putString("url", url).putString("user", eUser.getText().toString().trim()).putString("pass", ePass.getText().toString()).apply();
-                    String u = eUser.getText().toString().trim(), p = ePass.getText().toString();
-                    for (HttpAuthHandler h : pendingAuth) { try { if (u.isEmpty()) h.cancel(); else h.proceed(u, p); } catch (Exception ignored) {} }
-                    pendingAuth.clear();
-                    web.clearCache(true);
-                    load();
-                }
-            })
+            .setPositiveButton("保存", null)
             .setNegativeButton("取消", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {
-                    for (HttpAuthHandler h : pendingAuth) { try { h.cancel(); } catch (Exception ignored) {} }
-                    pendingAuth.clear();
-                    if (web.getUrl() == null) load();   // 首次启动点取消: 服务器可能不需要登录, 照常加载
+                    if (web.getUrl() == null && !sp.getString("user", "").isEmpty()) load();   // 以前存过账号的首次启动点取消: 照常加载; 没账号就不加载(加载也只会再要登录), 菜单键可重开设置
                 }
             })
             .setCancelable(false)
             .create();
+        settingsDlg = dlg;
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface d) { if (settingsDlg == dlg) settingsDlg = null; } });
         dlg.show();
+        // 保存: 自己接管按钮(地址解析不出主机就不关对话框); 换了 origin 时账号密码已被清空(见下面的 TextWatcher), 必须重输
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View vw) {
+                String url = eUrl.getText().toString().trim();
+                if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://" + url;
+                if (Uri.parse(url).getHost() == null || Uri.parse(url).getUserInfo() != null) { Toast.makeText(MainActivity.this, "服务器地址无效", Toast.LENGTH_SHORT).show(); eUrl.requestFocus(); return; }
+                String u = eUser.getText().toString().trim(), p = ePass.getText().toString();
+                sp.edit().putString("url", url).putString("user", u).putString("pass", p).putString("cred_origin", u.isEmpty() ? "" : originOf(url)).apply();
+                web.clearCache(true);
+                dlg.dismiss();
+                load();
+            }
+        });
+        // 地址改成别的服务器(origin 变了) → 清空预填的账号密码, 免得旧密码被存给新主机
+        eUrl.addTextChangedListener(new android.text.TextWatcher() {
+            String last = null;
+            @Override public void beforeTextChanged(CharSequence c, int st, int n, int a) {}
+            @Override public void onTextChanged(CharSequence c, int st, int b, int n) {}
+            @Override public void afterTextChanged(android.text.Editable e) {
+                String o = originOf(e.toString().trim().matches("[a-zA-Z]+://.*") ? e.toString().trim() : "http://" + e.toString().trim());
+                if (last == null) { last = o; return; }
+                if (!o.equals(last)) { last = o; if (!o.equals(sp.getString("cred_origin", ""))) { eUser.setText(""); ePass.setText(""); } }
+            }
+        });
         // 软键盘打开时方向键会被输入法吃掉(模拟器实测), 所以还要接输入法自己的"下一项/完成"键: 地址 → 用户名 → 密码 → 保存
         eUrl.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (id == EditorInfo.IME_ACTION_NEXT || id == EditorInfo.IME_NULL) { eUser.requestFocus(); return true; } return false; }
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (id == EditorInfo.IME_ACTION_NEXT || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { eUser.requestFocus(); return true; } return false; }
         });
         eUser.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (id == EditorInfo.IME_ACTION_NEXT || id == EditorInfo.IME_NULL) { ePass.requestFocus(); return true; } return false; }
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (id == EditorInfo.IME_ACTION_NEXT || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { ePass.requestFocus(); return true; } return false; }
         });
         ePass.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (id == EditorInfo.IME_ACTION_DONE || id == EditorInfo.IME_NULL) { dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); return true; } return false; }
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (id == EditorInfo.IME_ACTION_DONE || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); return true; } return false; }
         });
         // 首次使用: 焦点落到用户名(软键盘随之弹出); 以后(菜单键)改设置: 焦点到"保存", 不乱弹键盘
         if (sp.getString("user", "").isEmpty()) eUser.requestFocus(); else dlg.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus();
@@ -257,7 +293,7 @@ public class MainActivity extends Activity {
         if (customView == null) return;
         root.removeView(customView); customView = null;
         if (customCb != null) { customCb.onCustomViewHidden(); customCb = null; }
-        web.setVisibility(View.VISIBLE);
+        if (web != null) web.setVisibility(View.VISIBLE);
     }
 
     private final class Chrome extends WebChromeClient {
@@ -276,28 +312,48 @@ public class MainActivity extends Activity {
 
     private final class Client extends WebViewClient {
         @Override
-        public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) { v.evaluateJavascript(SHIM, null); }
+        public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) { authTries = 0; setKeepScreen(false); v.evaluateJavascript(SHIM, null); }
         @Override
         public void onPageFinished(WebView v, String url) { v.evaluateJavascript(SHIM, null); }
 
         @Override
-        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
-            String u = req.getUrl().toString();
-            if (u.startsWith(origin())) return false;                 // 自己服务器: 站内跳转
-            try { startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl())); } catch (Exception ignored) {}   // 别的站: 交给系统浏览器
+        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) { return overrideUrl(req.getUrl()); }
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView v, String url) {   // API 21-23 只认这个老签名(API 24 起才调新的)
+            return url == null || overrideUrl(Uri.parse(url));
+        }
+        private boolean overrideUrl(Uri uri) {
+            if (isSameOrigin(uri.toString())) return false;         // 自己服务器: 站内跳转
+            String sc = uri.getScheme();
+            if (sc != null && (sc.equalsIgnoreCase("http") || sc.equalsIgnoreCase("https")) && uri.getUserInfo() == null) {   // 别的站: 交给系统浏览器; intent:/file:/content: 一律不开
+                try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
+            }
             return true;
         }
 
         @Override
         public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler handler, String host, String realm) {
+            // 只对自家服务器主机给凭据: 页面里第三方图片/CDN 若回 401 也来问, 把 Basic Auth 账号密码送出去就是凭据泄露
+            String sh = serverHost();
+            if (sh == null || !sh.equalsIgnoreCase(host)) { handler.cancel(); return; }
+            if (!originOf(sp.getString("url", DEFAULT_URL)).equals(sp.getString("cred_origin", ""))) { showSettings("服务器(" + host + ")要求登录, 请输入账号密码", handler); return; }   // 换了服务器还没重输账号(showSettings 里会 cancel)
             String u = sp.getString("user", ""), p = sp.getString("pass", "");
-            if (!u.isEmpty() && !p.isEmpty()) handler.proceed(u, p);
-            else showSettings("服务器(" + host + ")要求登录", handler);
+            if (!u.isEmpty() && authTries < 12) { authTries++; handler.proceed(u, p); }
+            else showSettings((u.isEmpty() ? "服务器(" + host + ")要求登录" : "账号或密码不对(" + host + "), 请重新输入"), handler);
+        }
+        // 主框架 401 = 头里带的凭据不对(子资源不算): 直接弹设置
+        @Override
+        public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
+            if (req.isForMainFrame() && resp != null && resp.getStatusCode() == 401 && isSameOrigin(req.getUrl().toString())) { authTries = 99; showSettings("账号或密码不对, 请重新输入", null); }
         }
 
         @Override
         public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
             if (req.isForMainFrame()) Toast.makeText(MainActivity.this, "无法连接服务器: " + err.getDescription(), Toast.LENGTH_LONG).show();
+        }
+        @Override
+        public void onReceivedError(WebView v, int code, String desc, String failingUrl) {   // API 21-22 的老签名
+            if (failingUrl != null && failingUrl.startsWith(sp.getString("url", DEFAULT_URL))) Toast.makeText(MainActivity.this, "无法连接服务器: " + desc, Toast.LENGTH_LONG).show();
         }
     }
 }

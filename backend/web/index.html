@@ -70,6 +70,7 @@
   .cm .a { color:#999; font-size:12px; } .cm .x { color:#ddd; margin-top:2px; word-break:break-all; }
   .rel { display:flex; gap:10px; overflow-x:auto; padding:6px 0; }
   #seasons { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 2px; }
+  .jumprow { display:flex; align-items:center; gap:6px; font-size:12px; color:#aaa; margin:6px 0 2px; }
   .sn { padding:4px 10px; border-radius:6px; background:#2a2a2a; cursor:pointer; font-size:12px; color:#ddd; border:1px solid transparent; }
   .sn:hover { background:#3a3a3a; }
   .sn.cur { background:#ff6b35; color:#fff; }   /* 当前季 */
@@ -94,7 +95,7 @@
 <div class="sub" id="sub"></div>
 <div class="grid" id="grid"></div>
 
-<div id="modal"><div class="box" id="box"></div></div>
+<div id="modal" style="display:none"><div class="box" id="box"></div></div>
 
 <script>
 // ---- TV 遥控器 / 键盘可用: 可点的 div(.ep/.card/.sn/.close)补 tabindex, 聚焦后 Enter/空格 = 点击 ----
@@ -287,12 +288,20 @@ function cards(list){
 }
 
 const modal=document.getElementById('modal'), box=document.getElementById('box');
-function closeModal(){ if(isCssFs()) exitCssFs(true); modal.style.display='none'; playSeq++; fsKick++; dropPrefetch(); stopDanmaku(); if(videoEl){ try{ videoEl.pause(); }catch(e){} } }
+let lastOpener = null;   // 打开详情时聚焦的那张卡片/季标签: 关详情时把焦点还给它(遥控器不用从头再找)
+function closeModal(){ if(isCssFs()) exitCssFs(true); setInert(behindModal(), false); setInert(aroundPlayer(), false); modal.style.display='none'; playSeq++; fsKick++; openSeq++; curId = null; dropPrefetch(); stopDanmaku(); keepScreen(false); if(dmHideFn) dmHideFn();
+  if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); }catch(e){} }
+  try{ if(lastOpener && document.contains(lastOpener) && lastOpener.offsetParent !== null) lastOpener.focus({preventScroll:true}); }catch(e){ document.activeElement && document.activeElement.blur && document.activeElement.blur(); }
+  lastOpener = null; }
 modal.onclick = e => { if(e.target===modal) closeModal(); };
 let curEps=[], curId=null, curVid=null, openSeq=0;
 async function openSeries(sid, title){
   const oseq=++openSeq;   // 快速连点两部剧: 旧剧的 /episodes 响应晚到时丢弃, 否则面板显示 A 的集数却是 B 的 id
-  curId=sid; curTitle=title||''; curCover=''; stopDanmaku(); playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; modal.style.display='flex'; box.innerHTML='<span class="close" onclick="closeModal()">×</span>加载中...';
+  if(isCssFs()) exitCssFs(true);   // 全屏中换剧(遥控器焦点曾能跑到后面): 先退全屏, 否则 body.hgfs/窗口全屏卡住
+  if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 拆掉的 <video> 不会发 pause → 这里显式停
+  keepScreen(false); if(dmHideFn) dmHideFn();
+  if(!(document.activeElement && modal.contains(document.activeElement))) lastOpener = document.activeElement;   // 记住是谁打开的(详情里的季标签不算)
+  curId=sid; curTitle=title||''; curCover=''; stopDanmaku(); playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; setInert(aroundPlayer(), false); modal.style.display='flex'; setInert(behindModal(), true); box.innerHTML='<span class="close" onclick="closeModal()">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
     if(oseq!==openSeq || curId!==sid) return;
@@ -315,25 +324,29 @@ async function openSeries(sid, title){
             <div style="margin-bottom:8px">字号 <output id="dmfs_o" style="color:#ff6b35"></output><br><input type="range" id="dmfs" min="14" max="36" step="1" style="width:100%"></div>
             <div style="margin-bottom:8px">显示区域(从顶部往下) <output id="dmarea_o" style="color:#ff6b35"></output><br><input type="range" id="dmarea" min="25" max="100" step="25" style="width:100%"></div>
             <div>透明度 <output id="dmop_o" style="color:#ff6b35"></output><br><input type="range" id="dmop" min="0.3" max="1" step="0.1" style="width:100%"></div>
+            <div style="text-align:right;margin-top:4px"><button id="dmclose" style="padding:3px 10px">关闭</button></div>
           </div>
         </span></div>
       <div id="resume"></div>
       <div class="hint" id="hint"></div>
       <div id="prog"></div>
+      <div class="jumprow">跳到第 <input id="jump" type="number" min="1" max="${curEps.length}" style="width:64px" title="输入集号后按 Enter 或点播放"> 集 <button tabindex="-1" onclick="doJump()" title="遥控器: 输入集号 → OK; 鼠标点这里播放">▶ 播放</button></div>
       <div class="eps">${curEps.map(e=>{ const i=Number(e.index); return `<div class="ep" id="ep${i}" onclick="playEp(${i})" title="${esc(String(e.title||'').slice(0,20))}">${i}</div>`; }).join('')}</div>
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
     loadResume(sid, oseq);   // 上次看到第几集 → 横幅"继续播放" + 集号描边
     setTimeout(() => { if(oseq === openSeq && (document.activeElement === document.body || !modal.contains(document.activeElement))) (document.querySelector('#resume button') || document.querySelector('.ep.seen') || document.querySelector('.eps .ep') || box.querySelector('.close'))?.focus({preventScroll:true}); }, 350);   // 遥控器: 焦点直接落到详情里
-    loadSeasons(sid, oseq);   // 所有季(多季剧才显示), 点哪季就切到哪季
+    const relP = ENGINE === 'go' ? get('/related', {series_id: sid}).catch(() => null) : Promise.resolve(null);   // 选季 + 相关推荐共用一次 /related(以前打两次, 核心每次都去上游拉季列表)
+    loadSeasons(sid, oseq, relP);   // 所有季(多季剧才显示), 点哪季就切到哪季
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
     document.getElementById('rate').onchange = e => { RATE = parseFloat(e.target.value)||1; localStorage.hqrate = RATE; [videoEl, pfNext&&pfNext.el].forEach(v=>{ try{ if(v) v.playbackRate = RATE; }catch(_){}}); };
     document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
     setupDmCfg();
+    document.getElementById('jump').onkeydown = e => { if(e.key === 'Enter'){ e.preventDefault(); doJump(); } };
     document.getElementById('hint').textContent = (ENGINE==='go')
       ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
       : '复制的直链(/stream)粘到 IDM/迅雷 可保存为 MP4。点集号可单集操作。';
-    loadRelated(sid); loadComments(sid);
+    loadRelated(sid, relP); loadComments(sid);
   }catch(e){ if(oseq!==openSeq || curId!==sid) return; box.innerHTML='<span class="close" onclick="closeModal()">×</span>错误: '+esc(e.message); }
 }
 let lastUrl=''; let curTitle=''; let curCover='';
@@ -347,6 +360,7 @@ let DMAREA = Math.min(100, Math.max(25, parseFloat(localStorage.hqdmarea) || 100
 let DMOP = Math.min(1, Math.max(0.3, parseFloat(localStorage.hqdmop) || 1));
 function applyDmStyle(){ const r = document.documentElement.style; r.setProperty('--dmfs', DMFS + 'px'); r.setProperty('--dmop', DMOP); }
 applyDmStyle();
+let dmHideFn = null;
 function setupDmCfg(){
   const btn = document.getElementById('dmcfg'), pop = document.getElementById('dmopt'); if(!btn || !pop) return;
   const fs = document.getElementById('dmfs'), area = document.getElementById('dmarea'), op = document.getElementById('dmop');
@@ -355,8 +369,12 @@ function setupDmCfg(){
   fs.oninput = () => { DMFS = +fs.value; localStorage.hqdmfs = DMFS; applyDmStyle(); paint(); };
   area.oninput = () => { DMAREA = +area.value; localStorage.hqdmarea = DMAREA; paint(); };
   op.oninput = () => { DMOP = +op.value; localStorage.hqdmop = DMOP; applyDmStyle(); paint(); };
-  const hide = () => { pop.style.display = 'none'; };
-  btn.onclick = e => { e.stopPropagation(); const show = pop.style.display === 'none'; pop.style.display = show ? 'block' : 'none'; if(show) setTimeout(() => document.addEventListener('click', hide, {once:true}), 0); };   // 点面板外面收起(一次性监听, 不堆积)
+  const hide = () => { pop.style.display = 'none'; if(dmHideFn){ try{ document.removeEventListener('click', dmHideFn); }catch(e){} dmHideFn = null; } };   // 收起时把挂在 document 上的一次性监听摘掉
+  dmHideFn = hide;
+  document.getElementById('dmclose').onclick = e => { e.stopPropagation(); hide(); document.getElementById('dmcfg').focus(); };
+  btn.onclick = e => { e.stopPropagation(); const show = pop.style.display === 'none';
+    if(show){ const r = btn.getBoundingClientRect(); pop.style.bottom = (r.top < 190 && innerHeight - r.bottom > 190) ? 'auto' : 'calc(100% + 6px)'; pop.style.top = (r.top < 190 && innerHeight - r.bottom > 190) ? 'calc(100% + 6px)' : 'auto'; }   // 上面放不下就往下弹
+    pop.style.display = show ? 'block' : 'none'; if(show) setTimeout(() => document.addEventListener('click', hide, {once:true}), 0); };   // 点面板外面收起(一次性监听, 不堆积)
   pop.onclick = e => e.stopPropagation();
 }
 function stopDanmaku(){ dmSeq++; if(dmTimer){ clearTimeout(dmTimer); dmTimer=null; } const d=document.getElementById('dm'); if(d) d.innerHTML=''; }
@@ -393,24 +411,25 @@ async function loadComments(sid){
   }catch(e){ host.innerHTML=''; }
 }
 // 所有季: 来自核心 /series/seasons(经 /related.seasons)。多季才显示; 标签 = 标题去掉各季公共前缀(如"第七季"), 点哪季切哪季; 当前季高亮
-async function loadSeasons(sid, oseq){
-  const host = document.getElementById('seasons'); if(!host) return;
+async function loadSeasons(sid, oseq, relP){
+  const host = document.getElementById('seasons'); if(!host || ENGINE !== 'go') return;
   let r = null;
-  try{ r = await get('/related', {series_id: sid}); }catch(e){ return; }
+  try{ r = await (relP || get('/related', {series_id: sid})); }catch(e){ return; }
   if(oseq !== openSeq || curId !== sid || !document.getElementById('seasons')) return;   // 期间换剧/关面板
   const ss = (r && r.seasons || []).filter(x => x && x.series_id);
   if(ss.length < 2){ host.innerHTML = ''; return; }
   let pre = ss[0].title || '';
   for(const x of ss){ let i = 0; while(i < pre.length && i < (x.title||'').length && pre[i] === x.title[i]) i++; pre = pre.slice(0, i); }   // 公共前缀
+  pre = pre.replace(/[第0-9０-９一二三四五六七八九十百千万两零〇]+$/, ''); if(pre && /[\uD800-\uDBFF]/.test(pre.slice(-1))) pre = pre.slice(0, -1);   // "剧名第"别切成"一季/二季", "第10季/第11季"别切成"0季/1季"; 不劈开 emoji 的代理对
   host.innerHTML = '<span style="font-size:12px;color:#999;align-self:center;margin-right:2px">选季:</span>' + ss.map(x => {
     const lab = (x.title || '').slice(pre.length).trim() || (x.title || '季');
     const cur = String(x.series_id) === String(sid);
     return `<div class="sn${cur?' cur':''}" title="${esc(x.title||'')}" data-sid="${esc(x.series_id)}" data-title="${esc(x.title||'')}" onclick="openSeries(this.dataset.sid, this.dataset.title)">${cur ? '▶ ' : ''}${esc(lab)}</div>`;   // 标题走 dataset: 含引号也不怕
   }).join('');
 }
-async function loadRelated(sid){
+async function loadRelated(sid, relP){
   const host=document.getElementById('rel'); if(!host||ENGINE!=='go') { if(host) host.innerHTML=''; return; }
-  try{ const r=await get('/related',{series_id:sid}); if(curId!==sid) return;
+  try{ const r=await (relP || get('/related',{series_id:sid})); if(curId!==sid) return;
     const sn = new Set((r.seasons||[]).map(x => String(x.series_id))); const items=[...(r.items||[])].filter(it => !sn.has(String(it.series_id)));   // 同一部剧的其他季已在"选季"里, 这里不重复
     host.innerHTML=''; items.slice(0,18).forEach(it=>{ const d=document.createElement('div'); d.className='card';
       // 封面是绝对定位(.card .cover), 必须有 .ph 占位块把卡片撑到 3:4, 否则卡片只剩标题高度、海报被裁掉
@@ -429,22 +448,48 @@ function ensurePlayer(p){
     <div id="pctl" style="margin:4px 0"></div><div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>`;
   videoEl=document.getElementById('hgv'); playerEl=document.getElementById('player');
   videoEl.addEventListener('dblclick', toggleFull);     // 双击 = 容器全屏(弹幕一起全屏)
+  if(window.HGFS && !isCssFs()) setTimeout(() => { if(window.HGFS && playerEl && !isCssFs()) enterCssFs(false); }, 0);   // 窗口已经全屏(⌘F 后才起播 / 全屏中刷新): 播放器直接铺满, 不再给壳发 fs(窗口已经是了)
   return videoEl;
 }
 function pmsg(t){ const m=document.getElementById('pmsg'); if(!m) return; if(!t){ m.style.display='none'; return; } m.textContent=t; m.style.display='flex'; }
 function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent=t; }
 const HGAPP = !!window.HGApp || /HGApp\//.test(navigator.userAgent) || /; wv\)/.test(navigator.userAgent);   // App 壳: macOS WKWebView 注入 window.HGApp; Android 壳在 UA 后缀加 HGApp/1(有的 WebView 内核 UA 里没有 wv 标记)。全屏走"窗口全屏 + 容器铺满", 不走 WebKit 元素全屏
-// 任何 video 元素暂停/播完 → 解除"屏幕不休眠"(capture 阶段接住不冒泡的 pause/ended; 换元素也不丢)
+// 遥控器/键盘: video 聚焦时 OK(Enter)/空格 = 暂停/继续(Chromium 的原生控件只认空格, 电视遥控器的 OK 到页面是 Enter)
+document.addEventListener('keydown', e => { const t = e.target; if(!(t && t.tagName === 'VIDEO')) return;
+  if(e.key === 'Enter' || e.key === ' ' || e.keyCode === 23){ e.preventDefault(); if(t.paused){ t.play().catch(()=>{}); } else t.pause(); }
+  else if(e.key === 'ArrowLeft' || e.key === 'ArrowRight'){ e.preventDefault(); t.currentTime = Math.max(0, Math.min((t.duration || 1e9) - 1, t.currentTime + (e.key === 'ArrowRight' ? 10 : -10))); }   // ←/→ = 快退/快进 10 秒(Android WebView 的原生控件不响应方向键)
+});
+// 弹幕设置面板里的滑块: 原生 range 吃掉全部四个方向键(↑↓也改值), 遥控器进去就出不来 → ↑↓ 改为在面板内上下移动焦点, ←→ 调值
+document.addEventListener('keydown', e => {
+  const t = e.target; if(!(t && t.matches && t.matches('input[type=range], #dmopt button'))) return; if(e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  const pop = t.closest('#dmopt'); if(!pop) return;
+  const list = [document.getElementById('dmcfg'), ...pop.querySelectorAll('input, button')].filter(Boolean); const i = list.indexOf(t); if(i < 0) return;
+  e.preventDefault(); const n = list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length]; n.focus();
+});// 任何 video 元素暂停/播完 → 解除"屏幕不休眠"(capture 阶段接住不冒泡的 pause/ended; 换元素也不丢)
 ['pause', 'ended'].forEach(ev => document.addEventListener(ev, e => { if(e.target && e.target.tagName === 'VIDEO') keepScreen(false); }, true));
 function keepScreen(on){ try{ if(window.HGAndroid && HGAndroid.keepScreenOn) HGAndroid.keepScreenOn(!!on); }catch(_){} try{ window.webkit?.messageHandlers?.hg?.postMessage?.({cmd:'keep', on: !!on}); }catch(_){} }   // 播放中不让屏幕休眠(Android 壳; macOS 壳忽略未知 cmd)
 function isElemFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
 function isCssFs(){ return !!(playerEl && playerEl.classList.contains('cssfs')); }
 function isFull(){ return isElemFull() || isCssFs(); }
-function enterCssFs(post){ if(!playerEl) return; playerEl.classList.add('cssfs'); document.body.classList.add('hgfs'); showNp(); if(post && HGAPP && window.webkit?.messageHandlers?.hg) webkit.messageHandlers.hg.postMessage({cmd:'fs', on:true}); }
-function exitCssFs(post){ if(playerEl) playerEl.classList.remove('cssfs'); document.body.classList.remove('hgfs'); if(post && HGAPP && window.webkit?.messageHandlers?.hg) webkit.messageHandlers.hg.postMessage({cmd:'fs', on:false}); }
+// inert(Chrome 102+/Safari 15.5+): 遥控器/键盘的方向键焦点再也不会跑到遮罩后面或全屏时被盖住的工具栏上
+function setInert(els, on){ els.forEach(el => { if(!el) return; if(on) el.setAttribute('inert',''); else el.removeAttribute('inert'); }); }
+function behindModal(){ return [...document.body.children].filter(el => el.id !== 'modal' && el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE'); }
+function aroundPlayer(){ const box = document.getElementById('modal')?.querySelector('.box'); if(!box) return []; return [...box.children].filter(el => !(el.contains(playerEl))).concat([...box.querySelectorAll('#pctl, #pinfo')]); }
+function enterCssFs(post){ if(!playerEl) return; playerEl.classList.add('cssfs'); document.body.classList.add('hgfs'); showNp(); setInert(aroundPlayer(), true); try{ videoEl && videoEl.focus({preventScroll:true}); }catch(_){}   // 焦点给 video: 遥控器 OK=暂停/继续, ←/→=快退/快进
+  if(post && HGAPP && window.webkit?.messageHandlers?.hg) webkit.messageHandlers.hg.postMessage({cmd:'fs', on:true}); }
+function exitCssFs(post){ if(playerEl) playerEl.classList.remove('cssfs'); document.body.classList.remove('hgfs'); setInert(aroundPlayer(), false); try{ const b = document.querySelector('#pctl button[onclick*="toggleFull"]'); b && b.focus({preventScroll:true}); }catch(_){}
+  if(post && HGAPP && window.webkit?.messageHandlers?.hg) webkit.messageHandlers.hg.postMessage({cmd:'fs', on:false}); }
+// 壳的"返回键"统一入口: 逐级退 — 全屏 → 弹幕设置面板 → 详情页; 都没有返回 false 让壳自己退
+window.hgBack = function(){
+  if(isCssFs()){ exitCssFs(true); return true; }
+  const pop = document.getElementById('dmopt'); if(pop && pop.style.display !== 'none'){ pop.style.display = 'none'; return true; }
+  if(getComputedStyle(modal).display !== 'none'){ closeModal(); return true; }   // 按实际可见性判断(不靠内联值)
+  return false;
+};
 // App 窗口全屏状态变化(⌘F / 绿色按钮 / Esc 由系统处理) → 页面跟着铺满/还原
-window.hgWindowFs = on => { if(on){ if(!isCssFs() && playerEl && videoEl && modal.style.display !== 'none') enterCssFs(false); } else if(isCssFs()) exitCssFs(false); };
-document.addEventListener('keydown', e => { if(e.key === 'Escape' && isCssFs() && !isElemFull()){ exitCssFs(true); } });
+window.HGFS = false;   // App 窗口现在是否全屏(由壳经 hgWindowFs 告知)
+window.hgWindowFs = on => { window.HGFS = !!on; if(on){ if(!isCssFs() && playerEl && videoEl && getComputedStyle(modal).display !== 'none') enterCssFs(false); } else if(isCssFs()) exitCssFs(false); };
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && !isElemFull() && typeof hgBack === 'function' && hgBack()) e.preventDefault(); });   // 浏览器元素全屏时 Esc 由系统退, 这里不抢
 let curEpIdx = 0, npTimer = null;
 function showNp(){   // "剧名 · 第 N 集 / 总集数": 窗口模式起播后显示 5 秒, 全屏时常显
   const n = document.getElementById('np'); if(!n) return;
@@ -483,7 +528,7 @@ function toggleFull(){
     if(localStorage.nativeFS==='1' && videoEl && videoEl.webkitSupportsFullscreen){ videoEl.webkitEnterFullscreen(); return; }
     // 优先容器全屏(弹幕可见); 浏览器不让容器全屏(无手势/被策略拒)时退回"容器铺满窗口"(Esc 退出), 再不行退回视频自身全屏
     const req = playerEl.requestFullscreen || playerEl.webkitRequestFullscreen;
-    if(req){ const r = req.call(playerEl); if(r && r.then) r.then(()=>{ if(!isElemFull()) enterCssFs(false); }).catch(()=>{ enterCssFs(false); }); }   // 老的 webkit 前缀版不返回 promise
+    if(req){ const r = req.call(playerEl); if(r && r.then) r.then(()=>{ if(!isElemFull()) enterCssFs(false); }).catch(()=>{ enterCssFs(false); }); else setTimeout(() => { if(!isElemFull() && !isCssFs()) enterCssFs(false); }, 300); }   // 老的 webkit 前缀版不返回 promise: 被策略拒了也不能静默无反应
     else if(videoEl.webkitEnterFullscreen) videoEl.webkitEnterFullscreen(); else enterCssFs(false);
   }catch(e){ try{ enterCssFs(false); }catch(_){} }
 }
@@ -496,15 +541,16 @@ async function loadResume(sid, oseq){
   let r = null;
   try{ r = await get('/desktop/account/progress', {series_id: sid}); }catch(e){ return; }
   if(oseq !== openSeq || curId !== sid || !document.getElementById('resume')) return;   // 期间换剧/关面板
-  if(!r || !r.ok || !(r.episode >= 1) || r.episode > curEps.length){ host.innerHTML = ''; return; }
-  const ep = Number(r.episode), pos = Number(r.position)||0, dur = Number(r.duration)||0, total = curEps.length;
-  const done = !!r.completed || (dur > 0 && pos >= dur - 5);
-  const playEpNo = done ? Math.min(ep + 1, total) : ep;   // 上次那集看完了 → 继续播下一集(最后一集就重播它)
+  const ep = Number(r && r.episode);
+  if(!r || !r.ok || !(ep >= 1) || !curEps.some(e => Number(e.index) === ep)){ host.innerHTML = ''; return; }   // 按 index 找集: 集号不一定从 1 连续编号
+  const pos = Number(r.position)||0, dur = Number(r.duration)||0, total = curEps.length;
+  const done = !!r.completed || (dur > 0 && pos >= dur - 10);   // 和续播跳转的阈值一致(离结尾不到 10 秒 = 看完), 否则横幅说有进度、点进去却从头播
+  const nx = nextIdx(ep); const playEpNo = (done && nx !== null) ? nx : ep;   // 上次那集看完了 → 继续播下一集(最后一集就重播它)
   const el = document.getElementById('ep' + ep); if(el){ el.classList.add('seen'); el.title = '上次看到这里'; try{ el.scrollIntoView({block:'center'}); }catch(_){} }
   host.innerHTML = `<span>▶ 上次看到第 ${ep} 集${!done && pos > 0 ? ` <span class="sub">(${fmtT(pos)}${dur ? ' / ' + fmtT(dur) : ''})</span>` : done ? ' <span class="sub">(已看完)</span>' : ''}</span>` +
-    `<button onclick="playEp(${playEpNo}, ${done ? 0 : pos})">${done && ep < total ? '继续播放 第 ' + (ep + 1) + ' 集' : done ? '重播 第 ' + ep + ' 集' : '继续播放'}</button>` +
-    (done && ep < total ? '' : '');
+    `<button onclick="playEp(${playEpNo}, ${done ? 0 : pos})">${done && nx !== null ? '继续播放 第 ' + nx + ' 集' : done ? '重播 第 ' + ep + ' 集' : '继续播放'}</button>`;  const rb = host.querySelector('button'); if(rb) rb.addEventListener('keydown', e => { if(e.key === 'ArrowDown'){ e.preventDefault(); const j = document.getElementById('jump'); j && j.focus(); } });   // 遥控器: 继续播放 ↓ 直接到跳集输入框
 }
+function doJump(){ const n = parseInt((document.getElementById('jump')||{}).value, 10); if(n >= 1 && n <= curEps.length){ playEp(n); } else { pmsg('集号范围 1-' + curEps.length); } }
 function markEp(idx){ document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel'); }
 
 // ---- 下一集预加载: 当前集起播几秒后, 用一个隐藏 <video preload=auto> 把下一集整段拉进浏览器缓冲 ----
@@ -531,7 +577,9 @@ function adoptPrefetch(old){   // 把预加载元素扶正: 保留已缓冲数�
     el.pause(); el.muted = old.muted; el.volume = old.volume; el.playbackRate = old.playbackRate;
     el.controls = true; el.removeAttribute('style'); el.dataset.pf=''; el.id = 'hgv';
     old.onplay = old.onplaying = old.onpause = old.onended = old.ontimeupdate = old.onerror = null;   // 旧元素排队中的 ended/timeupdate 不许再触发
+    const wasFocused = document.activeElement === old;
     old.id = ''; old.removeAttribute('src'); old.load(); old.replaceWith(el);
+    if(wasFocused) try{ el.focus({preventScroll:true}); }catch(_){}
     el.addEventListener('dblclick', toggleFull); return el;
   }catch(e){ try{ el.removeAttribute('src'); el.load(); el.remove(); }catch(_){} return null; }
 }
@@ -543,6 +591,7 @@ function srcIs(v, sid, vid, quality){
 async function playEp(idx, resumePos){
   const p=document.getElementById('prog'); if(!p) return;
   const seq = ++playSeq, sid = curId;
+  const a0 = document.activeElement, fromTrigger = !!(a0 && a0.closest && a0.closest('.eps, .jumprow, #resume, #pctl'));   // 必须在任何 await 之前记: 触发播放的按钮/集号随后会被重绘(壳里 TV/Mac App 起播后把焦点给 video)
   if(epAbort){ try{ epAbort.abort(); }catch(e){} } epAbort = new AbortController();
   const ac = epAbort;
   let v=ensurePlayer(p); markEp(idx); curEpIdx = idx; showNp();
@@ -569,14 +618,16 @@ async function playEp(idx, resumePos){
     fsKick++;   // 新的一集: 之前的全屏看门狗作废
     v.onplay = ()=>{ watchResume(v); keepScreen(true); };   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈; 播放中屏幕不休眠
     try{ v.playbackRate = RATE; }catch(_){}   // 倍速跟随记忆(切集/换元素后也要重新套上)
+    // 壳里(TV/Mac App)遥控器/键盘刚在集号/跳集/继续播放上按了 OK: 焦点跟到 video, OK=暂停/继续, ←/→=快退快进, ↓=工具栏; 鼠标用户不受影响(焦点不在这些控件上就不动)
+    if(HGAPP && fromTrigger) setTimeout(() => { try{ if(seq === playSeq && videoEl) videoEl.focus({preventScroll:true}); }catch(_){} }, 60);   // 焦点跟到 video: OK=暂停/继续, ←/→=快退快进, ↓=工具栏
     if(resumePos > 0){   // "继续播放": 跳到上次位置(离结尾不到 10 秒就不跳了, 直接从头)
-      const seek = () => { try{ if(isFinite(v.duration) && resumePos < v.duration - 10){ v.currentTime = resumePos; pmsg('第' + idx + '集 · 从 ' + fmtT(resumePos) + ' 继续'); } }catch(_){} };
-      if(v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once:true});
+      const seek = () => { if(seq !== playSeq || v !== videoEl) return; try{ if(isFinite(v.duration) && resumePos < v.duration - 10){ v.currentTime = resumePos; pmsg('第' + idx + '集 · 从 ' + fmtT(resumePos) + ' 继续'); } }catch(_){} };   // 元数据到之前用户切了集: 同一个 <video> 的 loadedmetadata 不许拿旧集的位置去跳
+      if(v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once:true, signal: ac.signal});
     }
     v.play().catch(err => {   // 只有"未静音自动播放被拦"才退回静音起播; AbortError(切集/暂停导致的取消)不能误处理成静音
       if(err && err.name === 'NotAllowedError' && seq === playSeq && v === videoEl){ v.muted = true; v.play().catch(()=>{}); }
     });
-    v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); };
+    v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); keepScreen(false); };
     v.onplaying=()=>{ pmsg('');
       if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; }
       const nx = nextIdx(idx);
@@ -589,8 +640,8 @@ async function playEp(idx, resumePos){
       } };
     v.onended=()=>{ if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     curVid = vid || null; if(vid) startDanmaku(vid);
-    // 登录状态下上报观看进度(同步到手机红果账号); 每30秒+暂停/结束时补报
-    if(acct && acct.loggedIn){
+    // 上报观看进度进核心本地库(电视只登录了服务器、没登红果账号也能"继续播放"); 核心在登录状态下自己同步云端; 每30秒+暂停/结束时补报
+    {
       const rep=()=>{ if(seq !== playSeq) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:curTitle||'', cover:curCover||''})}`,{method:'POST'}).catch(()=>{}); };
       let lastRep=-1;   // timeupdate 每秒触发 ~4 次: 同一个 30 秒刻度只报一次(以前一次刻度会连发 4~10 条)
       v.ontimeupdate=()=>{ const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); } };

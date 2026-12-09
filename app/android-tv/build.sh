@@ -9,7 +9,9 @@ SDK="${ANDROID_SDK_ROOT:-$HOME/tools/android-sdk}"
 BT="$SDK/build-tools/34.0.0"
 AJAR="$SDK/platforms/android-34/android.jar"
 JRE="${JAVA_HOME:-$HOME/tools/jdk-21.0.13+9-jre/Contents/Home}"
+export JAVA_HOME="$JRE" PATH="$JRE/bin:$PATH"   # d8 / apksigner 是 exec java 的脚本, 从 PATH 找 java
 ECJ="$HOME/tools/ecj-3.33.0.jar"
+ECJ_SHA="f7686c4960cf70c2ebc5c500a73a8cfc04541b730c18f1c5c21329889b137f45"   # 3.33.0 官方包的 sha256(下错了/镜像返回错误页就别拿来编译)
 ICON="${ICON_PNG:-$REPO/../upstream/hongguo-tv/desktop/resources/appicon-macos.png}"
 KS="$HOME/.android/debug.keystore"      # 标准调试签名(别名 androiddebugkey / 口令 android), 只用于自装, 不进仓库
 VERSION="1.0"; VCODE="1"
@@ -19,11 +21,17 @@ APPNAME="红果短剧"
 [ -x "$BT/aapt2" ] || { echo "缺 build-tools: $BT"; exit 1; }
 [ -f "$AJAR" ] || { echo "缺 platforms;android-34: $AJAR"; exit 1; }
 [ -x "$JRE/bin/java" ] || { echo "缺 JRE: $JRE"; exit 1; }
-[ -f "$ECJ" ] || { echo "下载 ecj(Java 编译器, ~3MB)..."; curl -sSL -o "$ECJ" "https://maven.aliyun.com/repository/public/org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar"; }
+if [ ! -f "$ECJ" ]; then
+  echo "下载 ecj(Java 编译器, ~3MB)..."; mkdir -p "$(dirname "$ECJ")"
+  curl -fsSL -o "$ECJ.tmp" "https://maven.aliyun.com/repository/public/org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar"
+  echo "$ECJ_SHA  $ECJ.tmp" | shasum -a 256 -c - >/dev/null || { echo "ecj 校验不过(镜像返回了别的东西?)"; rm -f "$ECJ.tmp"; exit 1; }
+  mv "$ECJ.tmp" "$ECJ"
+fi
 [ -f "$ICON" ] || { echo "缺图标: $ICON"; exit 1; }
 if [ ! -f "$KS" ]; then
+  mkdir -p "$(dirname "$KS")"
   "$JRE/bin/keytool" -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
-    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 fi
 
 rm -rf "$BUILD" "$OUT"; mkdir -p "$OUT" "$BUILD/gen/res" "$BUILD/classes"
@@ -36,7 +44,7 @@ done
 cp -R "$HERE/res/." "$BUILD/gen/res/"
 "$BT/aapt2" compile --dir "$BUILD/gen/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$AJAR" --manifest "$HERE/AndroidManifest.xml" \
-  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" "$BUILD/res.zip"
+  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" --debug-mode "$BUILD/res.zip"   # --debug-mode: 自装包标 debuggable → WebView 远程调试才开(壳里按 FLAG_DEBUGGABLE 判断)
 
 # 2) Java → class(ecj, 不需要 JDK) → dex(d8, 直接写进 apk)
 # ecj 只有 compliance ≤ 8 才接受 -bootclasspath(把 android.jar 当系统类)
@@ -52,5 +60,5 @@ mkdir -p "$BUILD/dex"   # d8 只接受目录或 .zip/.jar 当输出, 不认 .apk
   --out "$OUT/hongguo-tv-v$VERSION.apk" "$BUILD/aligned.apk"
 "$BT/apksigner" verify "$OUT/hongguo-tv-v$VERSION.apk"
 cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION.apk"
-"$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | head -8
+"$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | sed -n '1,8p'   # pipefail 下 head 提前关管道会让前面 SIGPIPE 报错
 echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))"

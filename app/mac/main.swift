@@ -286,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         failCount = 0; navGen += 1
         NSLog("[hg] didFinish url=%@", webView.url?.absoluteString ?? "-")
         webView.evaluateJavaScript("try{localStorage.removeItem('nativeFS');}catch(e){}", completionHandler: nil)   // 旧开关已废: App 全屏统一走窗口全屏+容器铺满
+        if let w = webView.window, w.styleMask.contains(.fullScreen) { webView.evaluateJavaScript("try{window.hgWindowFs && hgWindowFs(true);}catch(e){}", completionHandler: nil) }   // 全屏中刷新/⌘F 后才加载: 页面不会收到 didEnterFullScreen, 这里补同步
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         NSLog("[hg] fail url=%@ err=%@", webView.url?.absoluteString ?? "-", String(describing: error))
@@ -321,7 +322,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     // 页面 → App: {cmd:'fs', on:true/false} 请求进入/退出窗口全屏
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "hg", let body = message.body as? [String: Any], body["cmd"] as? String == "fs" else { return }
+        guard message.name == "hg", message.frameInfo.isMainFrame, let body = message.body as? [String: Any], body["on"] as? Bool != nil else { return }   // 只认主框架; on 必须是布尔
+        // 来源必须和当前页面同源(页面里若有第三方子框架, 它也能调这个 handler 切窗口全屏)
+        if let u = web.url, let h = u.host {
+            let o = message.frameInfo.securityOrigin, dp = (u.scheme?.lowercased() == "https") ? 443 : 80
+            guard o.protocol.caseInsensitiveCompare(u.scheme ?? "") == .orderedSame, o.host.caseInsensitiveCompare(h) == .orderedSame, Int(o.port) == (u.port ?? dp) else { return }
+        }
         let on = (body["on"] as? Bool) ?? false
         DispatchQueue.main.async { [weak self] in
             guard let w = self?.window else { return }

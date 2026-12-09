@@ -8,3 +8,6 @@ runtime/
 bin/
 .DS_Store
 *.app/
+app/android-tv/build/
+app/android-tv/out/
+.review/

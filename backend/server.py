@@ -336,7 +336,9 @@ def _hq_static_page(name):
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", name)
     if not os.path.isfile(path):
         raise HTTPException(404, "该页面未包含在当前安装包中")
-    return FileResponse(path)
+    # 页面是单文件 UI, 经常热更新: 不给 Cache-Control 时 WKWebView/Android WebView 会按启发式缓存很久,
+    # 服务器换了新页面壳里还是旧的(Android 壳模拟器实测 transferSize=0 直接吃缓存)。no-cache = 每次都拿 ETag 回源校验, 没变就 304, 代价很小。
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/ui")

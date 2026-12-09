@@ -36,6 +36,7 @@
   .ep { width:42px; height:34px; display:flex; align-items:center; justify-content:center; background:#2a2a2a; border-radius:5px; cursor:pointer; font-size:13px; }
   .ep:hover,.ep.sel { background:#ff6b35; }
   .ep.seen { box-shadow: 0 0 0 2px #ffc23d inset; }   /* 上次看到的集 */
+  .ep:focus-visible,.card:focus-visible,.sn:focus-visible,.close:focus-visible,.tab:focus-visible,button:focus-visible,select:focus-visible { outline:2px solid #ff6b35; outline-offset:1px; }   /* 遥控器/键盘焦点 */
   #resume { display:flex; align-items:center; gap:12px; margin:8px 0 2px; padding:8px 12px; border-radius:8px; background:#2b2318; border:1px solid #5a4520; font-size:13px; color:#f1d9a8; }
   #resume:empty { display:none; }
   #resume button { background:#ff6b35; border:none; color:#fff; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
@@ -96,6 +97,15 @@
 <div id="modal"><div class="box" id="box"></div></div>
 
 <script>
+// ---- TV 遥控器 / 键盘可用: 可点的 div(.ep/.card/.sn/.close)补 tabindex, 聚焦后 Enter/空格 = 点击 ----
+(function(){
+  const SEL = '.ep,.card,.sn,.close,.tab';
+  const fix = root => { if(!(root instanceof Element)) return; const list = root.matches(SEL) ? [root] : []; list.push(...root.querySelectorAll(SEL)); list.forEach(el => { if(!el.hasAttribute('tabindex')) el.tabIndex = 0; }); };
+  const boot = () => { fix(document.body); new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(fix))).observe(document.body, {childList:true, subtree:true}); };
+  if(document.body) boot(); else document.addEventListener('DOMContentLoaded', boot);
+  document.addEventListener('keydown', e => { if((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches(SEL)){ e.preventDefault(); e.target.click(); } });
+})();
+
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));   // 所有上游文本进 innerHTML 前必须转义(标题/昵称/评论/错误信息都是不可信的)
 const API = location.origin;
 function key(){ return document.getElementById('key').value.trim(); }
@@ -314,6 +324,7 @@ async function openSeries(sid, title){
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
     loadResume(sid, oseq);   // 上次看到第几集 → 横幅"继续播放" + 集号描边
+    setTimeout(() => { if(oseq === openSeq && (document.activeElement === document.body || !modal.contains(document.activeElement))) (document.querySelector('#resume button') || document.querySelector('.ep.seen') || document.querySelector('.eps .ep') || box.querySelector('.close'))?.focus({preventScroll:true}); }, 350);   // 遥控器: 焦点直接落到详情里
     loadSeasons(sid, oseq);   // 所有季(多季剧才显示), 点哪季就切到哪季
     document.getElementById('qual').onchange = e => { QUALITY = e.target.value; localStorage.hqq = QUALITY; dropPrefetch(); };   // 清晰度变了, 旧预加载作废
     document.getElementById('rate').onchange = e => { RATE = parseFloat(e.target.value)||1; localStorage.hqrate = RATE; [videoEl, pfNext&&pfNext.el].forEach(v=>{ try{ if(v) v.playbackRate = RATE; }catch(_){}}); };
@@ -422,7 +433,10 @@ function ensurePlayer(p){
 }
 function pmsg(t){ const m=document.getElementById('pmsg'); if(!m) return; if(!t){ m.style.display='none'; return; } m.textContent=t; m.style.display='flex'; }
 function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent=t; }
-const HGAPP = !!window.HGApp;   // App(WKWebView 壳)在文档开始时注入: 全屏走"窗口全屏 + 容器铺满", 不走 WebKit 元素全屏
+const HGAPP = !!window.HGApp || /HGApp\//.test(navigator.userAgent) || /; wv\)/.test(navigator.userAgent);   // App 壳: macOS WKWebView 注入 window.HGApp; Android 壳在 UA 后缀加 HGApp/1(有的 WebView 内核 UA 里没有 wv 标记)。全屏走"窗口全屏 + 容器铺满", 不走 WebKit 元素全屏
+// 任何 video 元素暂停/播完 → 解除"屏幕不休眠"(capture 阶段接住不冒泡的 pause/ended; 换元素也不丢)
+['pause', 'ended'].forEach(ev => document.addEventListener(ev, e => { if(e.target && e.target.tagName === 'VIDEO') keepScreen(false); }, true));
+function keepScreen(on){ try{ if(window.HGAndroid && HGAndroid.keepScreenOn) HGAndroid.keepScreenOn(!!on); }catch(_){} try{ window.webkit?.messageHandlers?.hg?.postMessage?.({cmd:'keep', on: !!on}); }catch(_){} }   // 播放中不让屏幕休眠(Android 壳; macOS 壳忽略未知 cmd)
 function isElemFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
 function isCssFs(){ return !!(playerEl && playerEl.classList.contains('cssfs')); }
 function isFull(){ return isElemFull() || isCssFs(); }
@@ -553,7 +567,7 @@ async function playEp(idx, resumePos){
     if(!(adopted && vid && !v.error && srcIs(v, sid, vid, QUALITY))){ v.src = stream; }
     delete v.dataset.pf;
     fsKick++;   // 新的一集: 之前的全屏看门狗作废
-    v.onplay = ()=>watchResume(v);   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈
+    v.onplay = ()=>{ watchResume(v); keepScreen(true); };   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈; 播放中屏幕不休眠
     try{ v.playbackRate = RATE; }catch(_){}   // 倍速跟随记忆(切集/换元素后也要重新套上)
     if(resumePos > 0){   // "继续播放": 跳到上次位置(离结尾不到 10 秒就不跳了, 直接从头)
       const seek = () => { try{ if(isFinite(v.duration) && resumePos < v.duration - 10){ v.currentTime = resumePos; pmsg('第' + idx + '集 · 从 ' + fmtT(resumePos) + ' 继续'); } }catch(_){} };

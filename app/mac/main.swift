@@ -322,13 +322,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     // 页面 → App: {cmd:'fs', on:true/false} 请求进入/退出窗口全屏
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "hg", message.frameInfo.isMainFrame, let body = message.body as? [String: Any], body["on"] as? Bool != nil else { return }   // 只认主框架; on 必须是布尔
+        guard message.name == "hg", message.frameInfo.isMainFrame, let body = message.body as? [String: Any], body["cmd"] as? String == "fs", let on = body["on"] as? Bool else { return }   // 只认主框架的 fs 消息(cmd 必须是 fs: keep 等别的消息在这里忽略); on 必须是布尔
         // 来源必须和当前页面同源(页面里若有第三方子框架, 它也能调这个 handler 切窗口全屏)
-        if let u = web.url, let h = u.host {
-            let o = message.frameInfo.securityOrigin, dp = (u.scheme?.lowercased() == "https") ? 443 : 80
-            guard o.protocol.caseInsensitiveCompare(u.scheme ?? "") == .orderedSame, o.host.caseInsensitiveCompare(h) == .orderedSame, Int(o.port) == (u.port ?? dp) else { return }
-        }
-        let on = (body["on"] as? Bool) ?? false
+        guard let u = web.url, let h = u.host else { return }   // 页面地址都取不到: 不放行
+        let o = message.frameInfo.securityOrigin, dp = (u.scheme?.lowercased() == "https") ? 443 : 80
+        let oPort = o.port == 0 ? dp : Int(o.port)   // 默认端口(80/443)在 WKSecurityOrigin 里报成 0
+        guard o.protocol.caseInsensitiveCompare(u.scheme ?? "") == .orderedSame, o.host.caseInsensitiveCompare(h) == .orderedSame, oPort == (u.port ?? dp) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let w = self?.window else { return }
             if w.styleMask.contains(.fullScreen) != on { w.toggleFullScreen(nil) }

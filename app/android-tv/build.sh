@@ -21,6 +21,7 @@ APPNAME="红果短剧"
 [ -x "$BT/aapt2" ] || { echo "缺 build-tools: $BT"; exit 1; }
 [ -f "$AJAR" ] || { echo "缺 platforms;android-34: $AJAR"; exit 1; }
 [ -x "$JRE/bin/java" ] || { echo "缺 JRE: $JRE"; exit 1; }
+if [ -f "$ECJ" ] && ! echo "$ECJ_SHA  $ECJ" | shasum -a 256 -c - >/dev/null 2>&1; then echo "已有的 ecj 校验不过, 重新下载"; rm -f "$ECJ"; fi   # 下坏过一次的文件不能绕过校验
 if [ ! -f "$ECJ" ]; then
   echo "下载 ecj(Java 编译器, ~3MB)..."; mkdir -p "$(dirname "$ECJ")"
   curl -fsSL -o "$ECJ.tmp" "https://maven.aliyun.com/repository/public/org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar"
@@ -44,7 +45,7 @@ done
 cp -R "$HERE/res/." "$BUILD/gen/res/"
 "$BT/aapt2" compile --dir "$BUILD/gen/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$AJAR" --manifest "$HERE/AndroidManifest.xml" \
-  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" --debug-mode "$BUILD/res.zip"   # --debug-mode: 自装包标 debuggable → WebView 远程调试才开(壳里按 FLAG_DEBUGGABLE 判断)
+  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" ${HG_TV_DEBUG:+--debug-mode} "$BUILD/res.zip"   # HG_TV_DEBUG=1 才标 debuggable(WebView 远程调试/run-as 才开); 默认包不开
 
 # 2) Java → class(ecj, 不需要 JDK) → dex(d8, 直接写进 apk)
 # ecj 只有 compliance ≤ 8 才接受 -bootclasspath(把 android.jar 当系统类)
@@ -59,6 +60,6 @@ mkdir -p "$BUILD/dex"   # d8 只接受目录或 .zip/.jar 当输出, 不认 .apk
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
   --out "$OUT/hongguo-tv-v$VERSION.apk" "$BUILD/aligned.apk"
 "$BT/apksigner" verify "$OUT/hongguo-tv-v$VERSION.apk"
-cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION.apk"
+cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION${HG_TV_DEBUG:+-debug}.apk"
 "$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | sed -n '1,8p'   # pipefail 下 head 提前关管道会让前面 SIGPIPE 报错
 echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))"

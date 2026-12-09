@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android TV 桌面横幅(320x180): 深色底 + 居中图标 -->
+<!-- Android TV 桌面横幅(320x180): 深色底 + 居中图标。
+     图标用 <bitmap gravity="center">: 按原始大小居中画, Android 5(API 21)起都一样;
+     (layer-list 的 android:width/height 属性要 API 23 才认, 老系统上图标会被拉满整条横幅) -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/banner_bg"/>
-    <item android:width="160dp" android:height="160dp" android:gravity="center" android:drawable="@mipmap/ic_launcher"/>
+    <item><bitmap android:src="@mipmap/ic_launcher" android:gravity="center"/></item>
 </layer-list>

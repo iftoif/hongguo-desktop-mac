@@ -1218,7 +1218,7 @@ _HISTORY_PAGE = 200
 _HISTORY_PAGE_MAX = 20        # 最多 4000 条，防跑飞
 
 
-def _history_all(max_items=2000):
+def _history_all(max_items=2000, stop_key=None):
     """翻页取云端历史，返回 (items, total, ok, error)。
 
     只在**需要看全量**的场合用（例如查某部剧的云端进度 —— 只读第一页的话，
@@ -1255,19 +1255,22 @@ def _history_all(max_items=2000):
             last = {"ok": True, "error": ""}
             break
         fresh = 0
+        hit = False
         for it in chunk:
             key = str(it.get("book_id_str") or it.get("book_id") or "")
             if key and key in seen:
                 continue
+            if stop_key is not None and key == stop_key:
+                hit = True   # 找到目标剧就停: 只查单剧时不用翻完全部页(每页一次往返)
             if key:
                 seen.add(key)
             items.append(it)
             fresh += 1
-            if len(items) >= max_items:
+            if hit or len(items) >= max_items:
                 break
         last = {"ok": True, "error": ""}
         # 本页没有新条目 = 服务端开始重复返回，停。
-        if fresh == 0 or len(items) >= max_items:
+        if hit or fresh == 0 or len(items) >= max_items:
             break
     return items, total, last["ok"], last.get("error", "")
 
@@ -1303,9 +1306,9 @@ def remote_progress(series_id):
     series_id = str(series_id)
     if not re.fullmatch(r"[0-9]{8,24}", series_id):
         return {"ok": False, "error": "剧集标识不合法"}
-    items, _total, ok, error = _history_all()
+    items, _total, ok, error = _history_all(stop_key=series_id)   # 命中就停: 目标在第一页时后面翻页失败也不影响
     if not ok:
-        return {"ok": False, "error": error or "读取失败"}
+        return {"ok": False, "error": error or "读取失败"}   # 没扫完就不能说"云端没有"(会把云端更高的进度改小); 命中时不会走到这
     for it in items:
         if str(it.get("book_id_str") or it.get("book_id") or "") == series_id:
             return {"ok": True,

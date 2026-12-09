@@ -290,7 +290,7 @@ def register(app):
             EG.library_change({"action": "progress", "series_id": sid, "drama": drama,
                                "episode": int(ep), "video_id": target["vid"],
                                "position": min(float(position), 86400.0), "duration": min(float(duration), 86400.0),
-                               "completed": bool(duration and position and position >= duration - 5)})
+                               "completed": bool(duration and position and position >= duration - 5 and position * 2 >= duration)})   # 和页面 isFinished 一个口径: 要有进度、离结尾不到 5 秒、且至少过半
         except EG.CoreError as e:
             raise HTTPException(502, str(e) or "进度同步失败")
         return {"synced": True, "episode": ep}

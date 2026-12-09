@@ -60,13 +60,15 @@ public class MainActivity extends Activity {
     private boolean inFs;
     private AlertDialog settingsDlg;   // 只允许一个设置对话框(并发 401 以前会叠好几个)
     private boolean backPending;       // 返回键的 JS 判断在途: 连按两下不重复处理
-    private int authTries;             // 本次加载里兜底重试了几次凭据(防 401 死循环)
+    private int authTries, authBurst; // 兜底重试次数 / 10 秒内自动带凭据的次数(都有上限: 密码错了不能 401 死循环)
+    private long lastAuthMs;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         sp = getSharedPreferences("hg", MODE_PRIVATE);
-        if (!sp.contains("url")) sp.edit().putString("url", DEFAULT_URL).apply();
+        firstRun = !sp.contains("url");   // 首次使用 = 从没保存过地址(必须在写入默认地址之前判断, 否则永远为假)
+        if (firstRun) sp.edit().putString("url", DEFAULT_URL).apply();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -94,13 +96,14 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "HGAndroid");
         setImmersive();
 
-        if (sp.getString("user", "").isEmpty()) {
+        if (firstRun) {
             // 不能在 onCreate 里直接弹: 此时 Activity 窗口还没拿到焦点, 对话框窗口不会成为焦点窗口 → 遥控器按键全打到后面的 WebView 上(模拟器实测)。
-            // 等窗口拿到焦点再弹。
+            // 等窗口拿到焦点再弹。首次使用 = 从没保存过地址; 保存过一次以后(哪怕服务器不要账号、用户名留空)就直接加载, 不每次启动都弹
             pendingSettingsMsg = "首次使用：填服务器地址和登录账号";
         } else load();
     }
     private String pendingSettingsMsg;
+    private boolean firstRun;
 
     // 精确比对 scheme + host + port(整数比较, 不用字符串前缀: "http://host:8788" + "@evil.com/" 这种 userinfo 花招能骗过 startsWith)
     private static int effectivePort(Uri u) { int p = u.getPort(); if (p > 0) return p; return "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80; }   // 没写端口 = 默认端口(http://h:80 和 http://h 是同一个 origin)
@@ -125,6 +128,11 @@ public class MainActivity extends Activity {
         String user = sp.getString("user", ""), pass = sp.getString("pass", "");
         authTries = 0;
         if (!sp.contains("cred_origin")) sp.edit().putString("cred_origin", user.isEmpty() ? "" : originOf(url)).apply();   // 旧版本存的配置: 按当前地址补记
+        else {   // 更早版本存的绑定值是 scheme://主机:-1(省略端口时): 地址其实没变 → 迁成现在的规范写法, 否则正确凭据也不发
+            String co0 = originOf(url), st0 = sp.getString("cred_origin", "");
+            try { Uri u0 = Uri.parse(url); String legacy = u0.getScheme().toLowerCase() + "://" + u0.getHost().toLowerCase() + ":" + u0.getPort();
+                if (!st0.isEmpty() && !st0.equals(co0) && st0.equalsIgnoreCase(legacy)) sp.edit().putString("cred_origin", co0).apply(); } catch (Exception ignored) {}
+        }
         if (!user.isEmpty() && originOf(url).equals(sp.getString("cred_origin", ""))) {
             String tok = android.util.Base64.encodeToString((user + ":" + pass).getBytes(), android.util.Base64.NO_WRAP);   // java.util.Base64 要 API 26, 老盒子没有
             java.util.Map<String, String> h = new java.util.HashMap<>();
@@ -158,10 +166,9 @@ public class MainActivity extends Activity {
     }
 
     private boolean resumed = false, wantKeep = false;   // wantKeep: 页面想要的常亮状态; 不在前台时只记不设, 回到前台再套
-    private void setKeepScreen(boolean on) {
-        wantKeep = on;
-        if (!resumed) { getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); return; }   // 排到 onPause 之后的 keep(true) 不能把常亮又打开
-        if (wantKeep) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    private void setKeepScreen(boolean on) { wantKeep = on; applyKeep(); }   // 页面说"要/不要常亮"
+    private void applyKeep() {   // 只在前台且页面要常亮时才给窗口加标志; 切后台只摘标志, 不改页面想要的状态
+        if (resumed && wantKeep) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -173,7 +180,7 @@ public class MainActivity extends Activity {
         backPending = true;
         // 页面统一入口 hgBack(): 全屏 → 弹幕设置面板 → 详情页, 逐级退; 没有可退的再让系统退(退出 App)
         // 老版本页面没有 hgBack: 退回"退 CSS 全屏 + 关详情"的老接口, 都没有再让系统退
-        web.evaluateJavascript("(typeof hgBack==='function' && hgBack()) === true || (typeof hgBack!=='function' && (function(){ try{ var m=document.querySelector('#modal'); if(window.exitCssFs){ exitCssFs(); } if(window.closeModal && m){ closeModal(); } return !!(m && getComputedStyle(m).display!=='none'); }catch(e){ return false; } })())", new android.webkit.ValueCallback<String>() {
+        web.evaluateJavascript("(function(){ if(typeof hgBack==='function') return hgBack() === true; try{ if(window.isCssFs && isCssFs()){ exitCssFs(true); return true; } var m=document.querySelector('#modal'); if(window.closeModal && m && getComputedStyle(m).display!=='none'){ closeModal(); return true; } var p=document.getElementById('dmopt'); if(p && p.style.display!=='none'){ p.style.display='none'; return true; } }catch(e){} return false; })()", new android.webkit.ValueCallback<String>() {   // 新页面走 hgBack; 老页面(没有 hgBack)一次只退一层: 全屏 → 详情 → 弹幕面板, 退到了就算已处理
             @Override public void onReceiveValue(String handled) {
                 backPending = false;
                 if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) MainActivity.super.onBackPressed();
@@ -188,9 +195,9 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() { resumed = false; if (web != null) web.onPause(); setKeepScreen(false); super.onPause(); }
+    protected void onPause() { resumed = false; applyKeep(); if (web != null) web.onPause(); super.onPause(); }   // 只摘窗口标志: 视频可能还在后台放, 回来要补上
     @Override
-    protected void onResume() { super.onResume(); resumed = true; if (wantKeep) setKeepScreen(true); if (web != null) web.onResume(); }   // 播放中切出去再回来: 视频还在放, 常亮要补上
+    protected void onResume() { super.onResume(); resumed = true; applyKeep(); if (web != null) web.onResume(); }   // 播放中切出去再回来: 视频还在放, 常亮要补上(不依赖页面再发一次 keep)
     @Override
     protected void onDestroy() {
         if (settingsDlg != null) { try { settingsDlg.dismiss(); } catch (Exception ignored) {} settingsDlg = null; }
@@ -218,13 +225,16 @@ public class MainActivity extends Activity {
             .setPositiveButton("保存", null)
             .setNegativeButton("取消", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {
-                    if (web.getUrl() == null && !sp.getString("user", "").isEmpty()) load();   // 以前存过账号的首次启动点取消: 照常加载; 没账号就不加载(加载也只会再要登录), 菜单键可重开设置
+                    if (firstRun) { finish(); return; }   // 从没配置过又点了取消: 没东西可加载, 留着只会是黑屏 → 直接退出
+                    if (web.getUrl() == null) load();   // 存过地址(可能没账号): 照常加载(服务器要登录会自己再弹)
                 }
             })
             .setCancelable(false)
             .create();
         settingsDlg = dlg;
-        final String[] credsEdited = {""};   // 用户这次有没有动过账号/密码框(动过才允许绑到新 origin)
+        // 用户名/密码**各自**记"是不是这次对话框里亲手输的"(保存按钮的监听在后面要用, 所以声明在这里)
+        final boolean[] selfEdit = {false};            // 程序自己 setText 时置真: 不算用户输入
+        final String[] uEdited = {""}, pEdited = {""};
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface d) { if (settingsDlg == dlg) settingsDlg = null; } });
         dlg.show();
         // 保存: 自己接管按钮(地址解析不出主机就不关对话框); 换了 origin 时账号密码已被清空(见下面的 TextWatcher), 必须重输
@@ -235,7 +245,7 @@ public class MainActivity extends Activity {
                 if (hostOf(Uri.parse(url)) == null || Uri.parse(url).getUserInfo() != null) { Toast.makeText(MainActivity.this, "服务器地址无效", Toast.LENGTH_SHORT).show(); eUrl.requestFocus(); return; }
                 String u = eUser.getText().toString().trim(), p = ePass.getText().toString();
                 String co = originOf(url);
-                if (!u.isEmpty() && !co.equals(sp.getString("cred_origin", "")) && credsEdited[0].isEmpty()) { u = ""; p = ""; }   // 换了服务器但账号密码是预填的旧值(没重输): 不保存, 让新服务器自己来要
+                if (!co.equals(sp.getString("cred_origin", "")) && !(uEdited[0].length() > 0 && pEdited[0].length() > 0)) { u = ""; p = ""; }   // 换了服务器: 账号密码必须两项都是这次亲手输的(预填的旧值不带走) → 不保存, 让新服务器自己来要
                 sp.edit().putString("url", url).putString("user", u).putString("pass", p).putString("cred_origin", u.isEmpty() ? "" : co).apply();
                 web.clearCache(true);
                 dlg.dismiss();
@@ -243,7 +253,8 @@ public class MainActivity extends Activity {
             }
         });
         // 地址改成别的服务器(origin 变了) → 清空预填的账号密码, 免得旧密码被存给新主机。
-        // last 必须初始化成"打开对话框时的 origin": 监听器是在 setText 之后才挂的, 初始为 null 会把用户的第一次编辑/整段替换跳过去
+        // last 必须初始化成"打开对话框时的 origin": 监听器是在 setText 之后才挂的, 初始为 null 会把用户的第一次编辑/整段替换跳过去。
+        // 用户名/密码**各自**记"是不是这次对话框里亲手输的": 只改过用户名、密码还是原服务器预填的, 换服务器时密码照样不能带走。
         eUrl.addTextChangedListener(new android.text.TextWatcher() {
             String last = originOf(sp.getString("url", DEFAULT_URL));
             @Override public void beforeTextChanged(CharSequence c, int st, int n, int a) {}
@@ -252,15 +263,14 @@ public class MainActivity extends Activity {
                 String t = e.toString().trim(), o = originOf(t.matches("(?i)[a-z]+://.*") ? t : "http://" + t);
                 if (o.equals(last)) return;
                 last = o;
-                if (!o.equals(sp.getString("cred_origin", "")) && credsEdited[0].isEmpty()) { eUser.setText(""); ePass.setText(""); }
+                if (!o.equals(sp.getString("cred_origin", ""))) {   // 不是原服务器了: 预填的账号密码一律清掉(之前改过哪个都一样), 编辑标记一起清
+                    selfEdit[0] = true;
+                    try { eUser.setText(""); ePass.setText(""); } finally { selfEdit[0] = false; }
+                    uEdited[0] = ""; pEdited[0] = "";
+                }
             }
         });
-        android.text.TextWatcher markEdited = new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence c, int st, int n, int a) {}
-            @Override public void onTextChanged(CharSequence c, int st, int b, int n) { credsEdited[0] = "1"; }
-            @Override public void afterTextChanged(android.text.Editable e) {}
-        };
-        eUser.addTextChangedListener(markEdited); ePass.addTextChangedListener(markEdited);
+        eUser.addTextChangedListener(typedWatcher(uEdited, selfEdit)); ePass.addTextChangedListener(typedWatcher(pEdited, selfEdit));
         // 软键盘打开时方向键会被输入法吃掉(模拟器实测), 所以还要接输入法自己的"下一项/完成"键: 地址 → 用户名 → 密码 → 保存
         eUrl.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if ((id == EditorInfo.IME_ACTION_NEXT && (e == null || e.getAction() == KeyEvent.ACTION_DOWN)) || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { eUser.requestFocus(); return true; } return false; }
@@ -278,9 +288,35 @@ public class MainActivity extends Activity {
         // 方向键: 地址 → 用户名 → 密码 → 保存(回到上一个用 ↑), 由 NavEditText.dispatchKeyEventPreIme 抢在软键盘前面处理
         final View saveBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
         eUrl.navDown = eUser; eUser.navUp = eUrl; eUser.navDown = ePass; ePass.navUp = eUser; ePass.navDown = saveBtn;
+        // 保存/取消 两个按钮: ↑ 回密码框, ←/→ 互切(系统自带的焦点搜索在这两个按钮之间不可靠: 模拟器实测按 ← 还停在"保存"上, 遥控器就按不到"取消")
+        final View cancelBtn = dlg.getButton(AlertDialog.BUTTON_NEGATIVE);
         saveBtn.setOnKeyListener(new View.OnKeyListener() {
-            @Override public boolean onKey(View v, int code, KeyEvent e) { return e.getAction() == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP && ePass.requestFocus(); }
+            @Override public boolean onKey(View v, int code, KeyEvent e) {
+                if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) { if (e.getAction() == KeyEvent.ACTION_UP) v.performClick(); return true; }   // isConfirmKey 是隐藏 API, 自己比   // OK/回车只点自己(系统会把"取消"上的回车转去点"保存")
+                if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
+                if (code == KeyEvent.KEYCODE_DPAD_UP) return ePass.requestFocus();
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) return cancelBtn != null && cancelBtn.requestFocus();
+                return false;
+            }
         });
+        if (cancelBtn != null) cancelBtn.setOnKeyListener(new View.OnKeyListener() {
+            @Override public boolean onKey(View v, int code, KeyEvent e) {
+                if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) { if (e.getAction() == KeyEvent.ACTION_UP) v.performClick(); return true; }   // isConfirmKey 是隐藏 API, 自己比   // OK/回车只点自己
+                if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
+                if (code == KeyEvent.KEYCODE_DPAD_UP) return ePass.requestFocus();
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) return saveBtn.requestFocus();
+                return false;
+            }
+        });
+    }
+
+    // 文本框 watcher: 用户亲手改过(不是程序 setText)就在 flag 里记一笔
+    static android.text.TextWatcher typedWatcher(final String[] flag, final boolean[] selfEdit) {
+        return new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int st, int n, int a) {}
+            @Override public void onTextChanged(CharSequence c, int st, int b, int n) { if (!selfEdit[0]) flag[0] = "1"; }
+            @Override public void afterTextChanged(android.text.Editable e) {}
+        };
     }
 
     // ---- 输入框: 抢在软键盘前面处理遥控器方向键 ----
@@ -363,9 +399,12 @@ public class MainActivity extends Activity {
             if (sh == null || !sh.equalsIgnoreCase(host)) { handler.cancel(); return; }
             if (!originOf(sp.getString("url", DEFAULT_URL)).equals(sp.getString("cred_origin", ""))) { showSettings("服务器(" + host + ")要求登录, 请输入账号密码", handler); return; }   // 换了服务器还没重输账号(showSettings 里会 cancel)
             String u = sp.getString("user", ""), p = sp.getString("pass", "");
-            if (!u.isEmpty() && handler.useHttpAuthUsernamePassword()) handler.proceed(u, p);   // true = 这次请求还没试过凭据; 重试后仍被拒就是密码不对
-            else if (!u.isEmpty() && authTries < 3) { authTries++; handler.proceed(u, p); }   // 个别 WebView 实现不按规范返回, 兜底再试 3 次
-            else showSettings((u.isEmpty() ? "服务器(" + host + ")要求登录" : "账号或密码不对(" + host + "), 请重新输入"), handler);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastAuthMs > 10000) authBurst = 0;   // 按"10 秒内的爆发"计数: 页面是单页应用, 看几小时也不会把正常请求累计到上限
+            lastAuthMs = now;
+            if (!u.isEmpty() && handler.useHttpAuthUsernamePassword() && authBurst < 120) { authBurst++; handler.proceed(u, p); }   // true = 这次请求还没试过凭据(并行的每个子资源各算一次)
+            else if (!u.isEmpty() && !handler.useHttpAuthUsernamePassword() && authTries < 1) { authTries++; handler.proceed(u, p); }   // 被拒过: 只兜底再试 1 次(个别 WebView 实现不按规范返回)
+            else showSettings((u.isEmpty() ? "服务器(" + host + ")要求登录" : handler.useHttpAuthUsernamePassword() ? "登录验证次数异常(" + host + "), 请重新输入" : "账号或密码不对(" + host + "), 请重新输入"), handler);
         }
         // 主框架 401 = 头里带的凭据不对(子资源不算): 直接弹设置
         @Override
@@ -379,7 +418,8 @@ public class MainActivity extends Activity {
         }
         @Override
         public void onReceivedError(WebView v, int code, String desc, String failingUrl) {   // API 21-22 的老签名
-            if (failingUrl != null && failingUrl.equals(v.getUrl())) Toast.makeText(MainActivity.this, "无法连接服务器: " + desc, Toast.LENGTH_LONG).show();   // 失败地址 = 当前页面地址才算主框架
+            // 老签名分不清主框架/子资源: 只提示"自家服务器上的页面地址"失败(路径不像图片/脚本的), 也不用 v.getUrl()(新地址加载失败时它还指着旧页)
+            if (failingUrl != null && isSameOrigin(failingUrl) && !failingUrl.matches("(?i).*\\.[a-z0-9]{2,5}(\\?.*)?$")) Toast.makeText(MainActivity.this, "无法连接服务器: " + desc, Toast.LENGTH_LONG).show();
         }
     }
 }

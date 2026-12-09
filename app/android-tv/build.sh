@@ -17,6 +17,7 @@ KS="$HOME/.android/debug.keystore"      # 标准调试签名(别名 androiddebug
 VERSION="1.0"; VCODE="1"
 OUT="$HERE/out"; BUILD="$HERE/build"
 APPNAME="红果短剧"
+if [ "${HG_TV_DEBUG:-}" = "1" ]; then DBG="--debug-mode"; SUF="-debug"; else DBG=""; SUF=""; fi   # 只有正好 =1 才出调试包(=0/空 都不出)
 
 [ -x "$BT/aapt2" ] || { echo "缺 build-tools: $BT"; exit 1; }
 [ -f "$AJAR" ] || { echo "缺 platforms;android-34: $AJAR"; exit 1; }
@@ -45,7 +46,7 @@ done
 cp -R "$HERE/res/." "$BUILD/gen/res/"
 "$BT/aapt2" compile --dir "$BUILD/gen/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$AJAR" --manifest "$HERE/AndroidManifest.xml" \
-  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" ${HG_TV_DEBUG:+--debug-mode} "$BUILD/res.zip"   # HG_TV_DEBUG=1 才标 debuggable(WebView 远程调试/run-as 才开); 默认包不开
+  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" $DBG "$BUILD/res.zip"   # HG_TV_DEBUG=1 才标 debuggable(WebView 远程调试/run-as 才开); 默认包不开
 
 # 2) Java → class(ecj, 不需要 JDK) → dex(d8, 直接写进 apk)
 # ecj 只有 compliance ≤ 8 才接受 -bootclasspath(把 android.jar 当系统类)
@@ -60,6 +61,6 @@ mkdir -p "$BUILD/dex"   # d8 只接受目录或 .zip/.jar 当输出, 不认 .apk
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
   --out "$OUT/hongguo-tv-v$VERSION.apk" "$BUILD/aligned.apk"
 "$BT/apksigner" verify "$OUT/hongguo-tv-v$VERSION.apk"
-cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION${HG_TV_DEBUG:+-debug}.apk"
+cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION$SUF.apk"
 "$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | sed -n '1,8p'   # pipefail 下 head 提前关管道会让前面 SIGPIPE 报错
-echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))"
+echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION$SUF.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))"

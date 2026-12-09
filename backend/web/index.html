@@ -346,7 +346,7 @@ async function openSeries(sid, title){
     document.getElementById('jump').onkeydown = e => {
       if(e.key === 'Enter'){ e.preventDefault(); doJump(); return; }
       // 原生 number 框会吃掉 ↑↓ 来调数值, 遥控器进去就出不来: 这里用文本框, ↑↓ 自己接成移焦点
-      if(e.key === 'ArrowUp'){ e.preventDefault(); const rb = document.querySelector('#resume button'); (rb || document.querySelector('#pctl button[onclick*="toggleFull"]') || document.querySelector('.close')).focus(); }
+      if(e.key === 'ArrowUp'){ e.preventDefault(); (document.querySelector('#pctl button[onclick*="toggleFull"]') || document.querySelector('#resume button') || document.querySelector('.close')).focus(); }   // 起播后上面是工具栏(⛶), 没起播是"继续播放"
       else if(e.key === 'ArrowDown'){ e.preventDefault(); const ep = document.querySelector('.ep.seen') || document.querySelector('.eps .ep'); if(ep) ep.focus(); }
     };
     // (.ep/.close 开详情时已统一补过 tabindex, 方向导航认它们)
@@ -456,6 +456,7 @@ function ensurePlayer(p){
     <div id="pctl" style="margin:4px 0"></div><div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>`;
   videoEl=document.getElementById('hgv'); playerEl=document.getElementById('player');
   videoEl.addEventListener('dblclick', toggleFull);     // 双击 = 容器全屏(弹幕一起全屏)
+  document.getElementById('pctl').addEventListener('keydown', e => { if(e.key === 'ArrowDown'){ const j = document.getElementById('jump'); if(j){ e.preventDefault(); j.focus(); } } });   // 遥控器: 工具栏里按 ↓ 直接到"跳到第 N 集"(系统的方向导航会越过输入框落到集号区; pctl 的内容每集重写, 监听挂在容器上)
   if(window.HGFS && !isCssFs()){ const p0 = playerEl; setTimeout(() => { if(window.HGFS && playerEl === p0 && p0 && !isCssFs() && getComputedStyle(modal).display !== 'none') enterCssFs(false); }, 0); }   // 窗口已经全屏(⌘F 后才起播 / 全屏中刷新): 播放器直接铺满, 不再给壳发 fs(窗口已经是了)
   return videoEl;
 }
@@ -464,9 +465,17 @@ function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent
 const HGAPP = !!window.HGApp || /HGApp\//.test(navigator.userAgent) || /; wv\)/.test(navigator.userAgent);   // App 壳: macOS WKWebView 注入 window.HGApp; Android 壳在 UA 后缀加 HGApp/1(有的 WebView 内核 UA 里没有 wv 标记)。全屏走"窗口全屏 + 容器铺满", 不走 WebKit 元素全屏
 // 遥控器/键盘: video 聚焦时 OK(Enter)/空格 = 暂停/继续(Chromium 的原生控件只认空格, 电视遥控器的 OK 到页面是 Enter)
 document.addEventListener('keydown', e => { const t = e.target; if(!(t && t.tagName === 'VIDEO')) return;
-  if(e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;   // WebKit 原生控件已处理过(Safari 里会切两次)/长按 OK 的重复键/组合键
-  if(e.key === 'Enter' || e.key === ' ' || e.keyCode === 23){ e.preventDefault(); if(t.paused){ t.play().catch(()=>{}); } else t.pause(); }
-  else if(e.key === 'ArrowLeft' || e.key === 'ArrowRight'){ e.preventDefault(); t.currentTime = Math.max(0, Math.min((t.duration || 1e9) - 1, t.currentTime + (e.key === 'ArrowRight' ? 10 : -10))); }   // ←/→ = 快退/快进 10 秒(Android WebView 的原生控件不响应方向键)
+  if(e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;   // WebKit 原生控件已处理过(Safari 里会切两次)/组合键
+  const ok = e.key === 'Enter' || e.key === ' ' || e.keyCode === 23, lr = e.key === 'ArrowLeft' || e.key === 'ArrowRight', dn = e.key === 'ArrowDown';
+  if(!ok && !lr && !dn) return;
+  e.preventDefault();   // 认下的键先拦掉默认行为——长按时的重复事件也要拦, 否则原生控件会在重复事件上自己动(空格反复暂停继续)
+  if(e.repeat) return;  // 长按 OK/空格/方向键: 只认第一下
+  if(ok){ if(t.paused){ t.play().catch(()=>{}); } else t.pause(); }
+  else if(dn && !isCssFs()){   // 平时 ↓ = 去工具栏的 ⛶。不拦的话原生控件会先在自己内部挪焦点(模拟器实测连按 3 下没反应, 第 4 下跳到别的按钮)
+    const nx = document.querySelector('#pctl button[onclick*="toggleFull"]') || document.querySelector('.ep.sel') || document.querySelector('.eps .ep');
+    if(nx) nx.focus();
+  }   // 全屏里 ↓ 只拦不移: 焦点留在画面上(挪到 ⤢ 的话再按 OK 就直接退出全屏了); ⤢ 用 ↑ 过去
+  else if(lr) t.currentTime = Math.max(0, Math.min((t.duration || 1e9) - 1, t.currentTime + (e.key === 'ArrowRight' ? 10 : -10)));   // ←/→ = 快退/快进 10 秒(Android WebView 的原生控件不响应方向键)
 });
 // 弹幕设置面板里的滑块: 原生 range 吃掉全部四个方向键(↑↓也改值), 遥控器进去就出不来 → ↑↓ 改为在面板内上下移动焦点, ←→ 调值
 document.addEventListener('keydown', e => {
@@ -538,8 +547,8 @@ function toggleFull(){
     // 优先容器全屏(弹幕可见); 浏览器不让容器全屏(无手势/被策略拒)时退回"容器铺满窗口"(Esc 退出), 再不行退回视频自身全屏
     const req = playerEl.requestFullscreen || playerEl.webkitRequestFullscreen;
     if(req){ const r = req.call(playerEl), fsP = playerEl, fsSeq = openSeq;   // 回调要认"还是这个播放器且详情没关": 300ms 内关了详情就不能再把首页锁成全屏
-      const fb = () => { if(fsP === playerEl && fsP && !isElemFull() && !isCssFs()) enterCssFs(false); };
-      if(r && r.then) r.then(()=>{ if(fsSeq === openSeq) fb(); }).catch(()=>{ if(fsSeq === openSeq) enterCssFs(false); }); else setTimeout(fb, 300); }   // 老的 webkit 前缀版不返回 promise: 被策略拒了也不能静默无反应
+      const fb = () => { if(fsSeq === openSeq && fsP === playerEl && fsP && !isElemFull() && !isCssFs() && getComputedStyle(modal).display !== 'none') enterCssFs(false); };   // 还是这个播放器、详情没关、也还没进全屏
+      if(r && r.then) r.then(fb).catch(fb); else setTimeout(fb, 300); }   // 老的 webkit 前缀版不返回 promise: 被策略拒了也不能静默无反应
     else if(videoEl.webkitEnterFullscreen) videoEl.webkitEnterFullscreen(); else enterCssFs(false);
   }catch(e){ try{ enterCssFs(false); }catch(_){} }
 }
@@ -559,16 +568,19 @@ async function loadResume(sid, oseq){
   const nx = nextIdx(ep); const playEpNo = (done && nx !== null) ? nx : ep;   // 上次那集看完了 → 继续播下一集(最后一集就重播它)
   const el = document.getElementById('ep' + ep); if(el){ el.classList.add('seen'); el.title = '上次看到这里'; try{ el.scrollIntoView({block:'center'}); }catch(_){} }
   host.innerHTML = `<span>▶ 上次看到第 ${ep} 集${!done && pos > 0 ? ` <span class="sub">(${fmtT(pos)}${dur ? ' / ' + fmtT(dur) : ''})</span>` : done ? ' <span class="sub">(已看完)</span>' : ''}</span>` +
-    `<button onclick="playEp(${playEpNo}, ${done ? 0 : pos})">${done && nx !== null ? '继续播放 第 ' + nx + ' 集' : done ? '重播 第 ' + ep + ' 集' : '继续播放'}</button>`;  const rb = host.querySelector('button'); if(rb) rb.addEventListener('keydown', e => { if(e.key === 'ArrowDown'){ e.preventDefault(); const j = document.getElementById('jump'); j && j.focus(); } });   // 遥控器: 继续播放 ↓ 直接到跳集输入框
+    `<button onclick="playEp(${playEpNo}, ${done ? 0 : pos})">${done && nx !== null ? '继续播放 第 ' + nx + ' 集' : done ? '重播 第 ' + ep + ' 集' : '继续播放'}</button>`;  const rb = host.querySelector('button'); if(rb) rb.addEventListener('keydown', e => { if(e.key === 'ArrowDown' && !document.getElementById('player')){ e.preventDefault(); const j = document.getElementById('jump'); j && j.focus(); } });   // 遥控器: 还没起播时 继续播放 ↓ 直接到跳集输入框(起播后中间隔着播放器和工具栏, 交给方向导航一格一格走)
 }
 function isFinished(pos, dur){ return dur > 0 && pos > 0 && pos * 2 >= dur && pos >= dur - 10; }   // 看完 = 有进度 + 离结尾不到 10 秒 + 至少过半(8 秒的片段停在 0 秒不算)
 function doJump(){
   const raw = (document.getElementById('jump')||{}).value || '', n = Number(raw);
   const maxNo = curEps.length ? Math.max(...curEps.map(e => Number(e.index))) : 0;
-  if(raw.trim() !== '' && Number.isInteger(n) && curEps.some(e => Number(e.index) === n)){ playEp(n); return; }   // 按实际集号找: 集号不一定从 1 连续编号
-  const h = document.getElementById('pinfo') || document.getElementById('hint'); if(h) h.textContent = '没有第 ' + (raw.trim() || '?') + ' 集(可填 1-' + maxNo + ' 里实际存在的集号)';
+  if(raw.trim() !== '' && Number.isInteger(n) && curEps.some(e => Number(e.index) === n)){ jumpMsg(''); playEp(n); return; }   // 按实际集号找: 集号不一定从 1 连续编号
+  jumpMsg('没有第 ' + (raw.trim() || '?') + ' 集(可填 1-' + maxNo + ' 里实际存在的集号)');
   try{ document.getElementById('jump').select(); }catch(_){}
 }
+function jumpMsg(t){ const h = document.getElementById('hint'); if(!h) return;   // 错误写在输入框上方的说明行; 撤掉时把原来的引擎说明还原
+  if(t){ if(h.dataset.orig === undefined) h.dataset.orig = h.textContent; h.style.color = '#ff6b6b'; h.textContent = t; }
+  else if(h.dataset.orig !== undefined){ h.textContent = h.dataset.orig; delete h.dataset.orig; h.style.color = ''; } }
 function markEp(idx){ document.querySelectorAll('.ep.sel').forEach(x=>x.classList.remove('sel')); const e1=document.getElementById('ep'+idx); e1&&e1.classList.add('sel'); }
 
 // ---- 下一集预加载: 当前集起播几秒后, 用一个隐藏 <video preload=auto> 把下一集整段拉进浏览器缓冲 ----
@@ -640,7 +652,7 @@ async function playEp(idx, resumePos){
     if(HGAPP && fromTrigger) setTimeout(() => { try{
       if(seq !== playSeq || !videoEl) return;
       const a = document.activeElement;   // 解析期间用户已经挪到别的控件上 → 不抢回来
-      if(!(a === a0El || a === document.body || !document.contains(a))) return;
+      if(!(a === a0El || !document.contains(a) || (a === document.body && !document.contains(a0El)))) return;   // 触发控件被重绘掉(工具栏换集时焦点掉到 body)才交接; 鼠标点了空白处失焦的不算
       videoEl.scrollIntoView({block:'nearest'}); videoEl.focus({preventScroll:true});   // 从详情底部选的集: 画面在滚动框上方, 先滚进视野
     }catch(_){} }, 60);   // 焦点跟到 video: OK=暂停/继续, ←/→=快退快进, ↓=工具栏
     if(resumePos > 0){   // "继续播放": 跳到上次位置(离结尾不到 10 秒就不跳了, 直接从头)
@@ -665,9 +677,8 @@ async function playEp(idx, resumePos){
     curVid = vid || null; if(vid) startDanmaku(vid);
     // 上报观看进度进核心本地库(电视只登录了服务器、没登红果账号也能"继续播放"); 核心在登录状态下自己同步云端; 每30秒+暂停/结束时补报
     {
-      const canRep = ENGINE === 'go' || !!(acct && acct.loggedIn);   // 旧引擎没登红果账号: 服务端只会回 502, 别白打
-      const rep=()=>{ if(seq !== playSeq || !canRep) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:curTitle||'', cover:curCover||''})}`,{method:'POST'}).catch(()=>{}); };
-      let lastRep=-1;   // timeupdate 每秒触发 ~4 次: 同一个 30 秒刻度只报一次(以前一次刻度会连发 4~10 条)
+      const rep=()=>{ if(seq !== playSeq) return; if(ENGINE !== 'go' && !(acct && acct.loggedIn)) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:curTitle||'', cover:curCover||''})}`,{method:'POST'}).catch(()=>{}); };
+      let lastRep=-1;   // timeupdate 每秒触发 ~4 次: 同一个 30 秒刻度只报一次(以前一次刻度会连发 4~10 条)。旧引擎没登红果账号时服务端只会回 502: 每次上报时再判(起播那刻账号状态可能还没回来)
       v.ontimeupdate=()=>{ const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); } };
       v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     }

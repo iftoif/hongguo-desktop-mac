@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
         sp = getSharedPreferences("hg", MODE_PRIVATE);
         firstRun = !sp.contains("url");   // 首次使用 = 从没保存过地址(必须在写入默认地址之前判断, 否则永远为假)
         if (firstRun) sp.edit().putString("url", DEFAULT_URL).apply();
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) dbgAct = getWindow().getDecorView();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -201,6 +202,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (settingsDlg != null) { try { settingsDlg.dismiss(); } catch (Exception ignored) {} settingsDlg = null; }
+        dbgAct = null; dbgIme = null;   // 调试包用的静态引用别攥着旧 Activity
         if (web != null) { hideCustom(); web.stopLoading(); web.removeJavascriptInterface("HGAndroid"); web.setWebChromeClient(null); web.setWebViewClient(new WebViewClient()); root.removeView(web); web.destroy(); web = null; }
         super.onDestroy();
     }
@@ -215,10 +217,21 @@ public class MainActivity extends Activity {
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         box.setPadding(pad, pad / 2, pad, 0);
         if (msg != null && !msg.isEmpty()) { TextView t = new TextView(this); t.setText(msg); t.setPadding(0, 0, 0, pad); box.addView(t); }
-        final NavEditText eUrl = new NavEditText(this); eUrl.setHint("服务器地址"); eUrl.setSingleLine(true); eUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUrl.setImeOptions(EditorInfo.IME_ACTION_NEXT); eUrl.setText(sp.getString("url", DEFAULT_URL)); box.addView(eUrl);   // setSingleLine 必须在 setInputType 前面: 它会把输入类型设的转换(如密码掩码)换掉
+        final NavEditText eUrl = new NavEditText(this); eUrl.setHint("服务器地址"); eUrl.setSingleLine(true); eUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUrl.setImeOptions(EditorInfo.IME_ACTION_NEXT | EditorInfo.IME_FLAG_NO_FULLSCREEN); eUrl.setText(sp.getString("url", DEFAULT_URL)); box.addView(eUrl);   // setSingleLine 必须在 setInputType 前面: 它会把输入类型设的转换(如密码掩码)换掉
         // 用户名框关掉联想(NO_SUGGESTIONS): 联想弹窗会抢走窗口焦点, 遥控器方向键就卡死在输入框里(模拟器实测)
-        final NavEditText eUser = new NavEditText(this); eUser.setHint("用户名"); eUser.setSingleLine(true); eUser.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUser.setImeOptions(EditorInfo.IME_ACTION_NEXT); eUser.setText(sp.getString("user", "")); box.addView(eUser);
-        final NavEditText ePass = new NavEditText(this); ePass.setHint("密码"); ePass.setSingleLine(true); ePass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); ePass.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance()); ePass.setImeOptions(EditorInfo.IME_ACTION_DONE); ePass.setText(sp.getString("pass", "")); box.addView(ePass);   // 以前 setSingleLine 在后把掩码冲掉了: 密码在电视上明文显示
+        final NavEditText eUser = new NavEditText(this); eUser.setHint("用户名"); eUser.setSingleLine(true); eUser.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); eUser.setImeOptions(EditorInfo.IME_ACTION_NEXT | EditorInfo.IME_FLAG_NO_FULLSCREEN); eUser.setText(sp.getString("user", "")); box.addView(eUser);
+        // 三个输入框都带 IME_FLAG_NO_FULLSCREEN: 别让输入法开成全屏编辑页把设置框整个盖掉(手机横屏上的 Gboard 默认就这么干), 键盘只做浮层
+        final NavEditText ePass = new NavEditText(this); ePass.setHint("密码"); ePass.setSingleLine(true); ePass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); ePass.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance()); ePass.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN); ePass.setText(sp.getString("pass", "")); box.addView(ePass);   // 以前 setSingleLine 在后把掩码冲掉了: 密码在电视上明文显示
+        // 调试包才有的诊断行: 真电视上排查"键盘开着却判断不出来"(正式包 FLAG_DEBUGGABLE 不置位, 这行不存在)。
+        // 除了按键时刷新, 还跟着布局刷新(键盘弹出/收起会改布局); setText 会再触发布局, 所以内容没变就不重设, 免得自己转圈
+        dbgLet = 0;
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            dbgIme = new TextView(this); dbgIme.setTextSize(11); dbgIme.setTextColor(0xff999999); box.addView(dbgIme);
+            dbgIme.setText(NavEditText.dbgText(eUrl));
+            dbgIme.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override public void onGlobalLayout() { if (dbgIme != null) { String t = NavEditText.dbgText(ePass); if (!t.contentEquals(dbgIme.getText())) dbgIme.setText(t); } }
+            });
+        } else dbgIme = null;
         AlertDialog dlg = new AlertDialog.Builder(this)
             .setTitle("红果短剧 · 服务器设置")
             .setView(box)
@@ -235,7 +248,7 @@ public class MainActivity extends Activity {
         // 用户名/密码**各自**记"是不是这次对话框里亲手输的"(保存按钮的监听在后面要用, 所以声明在这里)
         final boolean[] selfEdit = {false};            // 程序自己 setText 时置真: 不算用户输入
         final String[] uEdited = {""}, pEdited = {""};
-        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface d) { if (settingsDlg == dlg) settingsDlg = null; } });
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface d) { if (settingsDlg == dlg) settingsDlg = null; dbgIme = null; } });
         dlg.show();
         // 保存: 自己接管按钮(地址解析不出主机就不关对话框); 换了 origin 时账号密码已被清空(见下面的 TextWatcher), 必须重输
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
@@ -271,21 +284,21 @@ public class MainActivity extends Activity {
             }
         });
         eUser.addTextChangedListener(typedWatcher(uEdited, selfEdit)); ePass.addTextChangedListener(typedWatcher(pEdited, selfEdit));
-        // 软键盘打开时方向键会被输入法吃掉(模拟器实测), 所以还要接输入法自己的"下一项/完成"键: 地址 → 用户名 → 密码 → 保存
+        // 换栏的另一条路(软键盘开着时主要靠它): 输入法自己的"下一项/完成"键 → 地址 → 用户名 → 密码 → 保存; 有线键盘的回车同理
         eUrl.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if ((id == EditorInfo.IME_ACTION_NEXT && (e == null || e.getAction() == KeyEvent.ACTION_DOWN)) || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { eUser.requestFocus(); return true; } return false; }
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (navAdvance(id, e)) { eUser.requestFocus(); return true; } return false; }
         });
         eUser.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if ((id == EditorInfo.IME_ACTION_NEXT && (e == null || e.getAction() == KeyEvent.ACTION_DOWN)) || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { ePass.requestFocus(); return true; } return false; }
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (navAdvance(id, e)) { ePass.requestFocus(); return true; } return false; }
         });
         ePass.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if ((id == EditorInfo.IME_ACTION_DONE && (e == null || e.getAction() == KeyEvent.ACTION_DOWN)) || (id == EditorInfo.IME_NULL && e != null && e.getAction() == KeyEvent.ACTION_DOWN)) { dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); return true; } return false; }
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) { if (navAdvance(id, e)) { dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); return true; } return false; }
         });
         // 首次使用: 焦点落到用户名(软键盘随之弹出); 以后(菜单键)改设置: 焦点到"保存", 不乱弹键盘。
         // 必须排在窗口第一次布局之后: 紧跟 show() 调用时偶尔被对话框的默认焦点(第一个输入框)盖掉(模拟器复现过两种落点)
         final boolean firstUse = sp.getString("user", "").isEmpty();
         dlg.getWindow().getDecorView().post(new Runnable() { @Override public void run() { try { if (firstUse) eUser.requestFocus(); else dlg.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus(); } catch (Exception ignored) {} } });
-        // 方向键: 地址 → 用户名 → 密码 → 保存(回到上一个用 ↑), 由 NavEditText.dispatchKeyEventPreIme 抢在软键盘前面处理
+        // 方向键: 地址 → 用户名 → 密码 → 保存(回到上一个用 ↑), 由 NavEditText 自己的按键监听处理(排在输入法后面: 键盘开着时键盘先挑)
         final View saveBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
         eUrl.navDown = eUser; eUser.navUp = eUrl; eUser.navDown = ePass; ePass.navUp = eUser; ePass.navDown = saveBtn;
         // 保存/取消 两个按钮: ↑ 回密码框, ←/→ 互切(系统自带的焦点搜索在这两个按钮之间不可靠: 模拟器实测按 ← 还停在"保存"上, 遥控器就按不到"取消")
@@ -319,25 +332,78 @@ public class MainActivity extends Activity {
         };
     }
 
-    // ---- 输入框: 抢在软键盘前面处理遥控器方向键 ----
-    // 软键盘有输入连接时, DPAD 会先被输入法吃掉(拿去在自己的键盘里移动), View.OnKeyListener 根本轮不到;
-    // View.OnKeyPreImeListener 是隐藏 API 不在 SDK 里, 所以用公开的 dispatchKeyEventPreIme 重写。
-    static final class NavEditText extends android.widget.EditText {
+    // ---- 输入框的遥控器处理(全部排在输入法后面: 软键盘开着时键盘先挑, 它不要的键才轮到这里) ----
+    // 以前是在 dispatchKeyEventPreIme 里抢 ↑/↓: "键盘开着"的判断一旦失灵(老系统只能靠猜), 遥控器的上下就被这里抢走,
+    // 屏幕键盘只剩左右能选(真电视实测)。现在不抢了 —— 键盘收着: ↑/↓ 换栏、←/→ 到头换栏、OK 打开键盘;
+    // 键盘开着: 输入法没要的 ↑/↓ 和确认键就地吃掉(焦点不跑); 换栏用键盘上的「下一项/完成」, 或先按返回键收起键盘。
+    static TextView dbgIme;   // 调试包才有: 设置框底部那行"输入法判断"的实时状态
+    static View dbgAct;       // 调试包: Activity 的 decorView(拿它看 Activity 窗口自己的 insets)
+    static int dbgLet;        // 调试包: 键盘开着时被输入法放过来的 ↑/↓ 次数
+    // 输入法的「下一项/完成」(e==null) 或有线键盘的回车; 遥控器 OK 是 DPAD_CENTER, 不算 —— 它在 NavEditText 里 = 打开键盘
+    static boolean navAdvance(int id, KeyEvent e) {
+        return (e == null && (id == EditorInfo.IME_ACTION_NEXT || id == EditorInfo.IME_ACTION_DONE))
+            || (e != null && e.getAction() == KeyEvent.ACTION_DOWN && e.getKeyCode() != KeyEvent.KEYCODE_DPAD_CENTER);
+    }
+    static boolean imeOpen(View v) {
+        try {
+            android.view.WindowInsets wi = v.getRootWindowInsets();
+            if (Build.VERSION.SDK_INT >= 30 && wi != null) return wi.isVisible(android.view.WindowInsets.Type.ime());
+            if (Build.VERSION.SDK_INT >= 23 && wi != null && wi.getSystemWindowInsetBottom() - wi.getStableInsetBottom() > 150) return true;
+            android.graphics.Rect r = new android.graphics.Rect(); v.getWindowVisibleDisplayFrame(r);   // 老系统: 屏幕被键盘占掉一截(满 100dp 才算, 免得把导航栏当成键盘)
+            int thresh = Math.max(150, (int) (100 * v.getResources().getDisplayMetrics().density));
+            return v.getResources().getDisplayMetrics().heightPixels - r.bottom > thresh;
+        } catch (Throwable ex) { return false; }
+    }
+    static final class NavEditText extends android.widget.EditText implements View.OnKeyListener {
         View navDown, navUp;
-        NavEditText(android.content.Context c) { super(c); }
-        private boolean imeOpen() {
-            try {
-                if (Build.VERSION.SDK_INT >= 30) { android.view.WindowInsets wi = getRootWindowInsets(); if (wi != null) return wi.isVisible(android.view.WindowInsets.Type.ime()); }
-                android.graphics.Rect r = new android.graphics.Rect(); getWindowVisibleDisplayFrame(r);
-                return getResources().getDisplayMetrics().heightPixels - r.bottom > 150;   // 老系统: 窗口被键盘压矮了
-            } catch (Exception ex) { return false; }
-        }
-        @Override public boolean dispatchKeyEventPreIme(KeyEvent e) {
-            if (e.getAction() == KeyEvent.ACTION_DOWN && !imeOpen()) {   // 软键盘开着: 方向键是键盘里选键用的, 不能抢
-                if (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && navDown != null && navDown.requestFocus()) return true;
-                if (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP && navUp != null && navUp.requestFocus()) return true;
+        NavEditText(android.content.Context c) { super(c); setOnKeyListener(this); }
+        @Override public boolean onKey(View v, int code, KeyEvent e) {
+            boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+            if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (!down || e.getRepeatCount() > 0) return true;   // 抬起和长按的重复事件都吃掉: 不让系统再跳一次
+                if (imeOpen(this)) { if (dbgIme != null) { dbgLet++; dbgIme.setText(dbgText(this)); } return true; }   // 键盘开着: 输入法没要的 ↑/↓ 就地吃掉, 焦点留在键盘/本栏
+                View t = code == KeyEvent.KEYCODE_DPAD_UP ? navUp : navDown;
+                return t == null || t.requestFocus();
             }
-            return super.dispatchKeyEventPreIme(e);
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (!down) return true;   // 抬起事件吃掉(方向键的动作都在按下时做)
+                int len = length(), st = Math.max(getSelectionStart(), 0), en = Math.max(getSelectionEnd(), 0);
+                boolean left = code == KeyEvent.KEYCODE_DPAD_LEFT;
+                if (imeOpen(this)) {   // 键盘开着时输入法没要的 ←/→: 只在文字里挪光标。不能交回系统 —— 光标到头后系统会做空间导航, 焦点乱跳到别的栏(实测跳回地址栏)
+                    if (e.getRepeatCount() == 0) { int pos = (st == en) ? st : (left ? Math.min(st, en) : Math.max(st, en)); setSelection(Math.max(0, Math.min(len, pos + (left ? -1 : 1)))); }
+                    return true;
+                }
+                if (e.getRepeatCount() > 0) return false;   // 长按移光标交给系统
+                View t = left ? ((st <= 0 && en <= 0) ? navUp : null) : ((st >= len && en >= len) ? navDown : null);   // 键盘收着: 没到头先移光标(系统默认), 到头再按才换栏
+                return t != null && t.requestFocus();
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                if (!down) return true;                               // 抬起事件不交给系统: 系统会在抬起时把回车转给下一个控件
+                if (code == KeyEvent.KEYCODE_DPAD_CENTER) {   // 遥控器 OK = 打开键盘(以前会直接跳到下一栏, 在密码栏上就是保存)。不依赖"键盘开着"的判断: 已经开着时这就是个空操作
+                    if (e.getRepeatCount() == 0) {
+                        android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager) getContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) { v.requestFocus(); imm.showSoftInput(v, 0); }
+                    }
+                    return true;
+                }
+                return imeOpen(this);                                 // 键盘开着: 输入法没要的确认键吃掉; 键盘收着的有线键盘回车交给系统(onEditorAction → 下一栏)
+            }
+            return false;
+        }
+        @Override public boolean dispatchKeyEventPreIme(KeyEvent e) { if (dbgIme != null) dbgIme.setText(dbgText(this)); return super.dispatchKeyEventPreIme(e); }
+        static String dbgText(View v) {
+            try {
+                android.view.WindowInsets wi = v.getRootWindowInsets();
+                android.graphics.Rect r = new android.graphics.Rect(); v.getWindowVisibleDisplayFrame(r);
+                String a = "";
+                if (dbgAct != null && dbgAct.getRootWindowInsets() != null) {
+                    android.view.WindowInsets aw = dbgAct.getRootWindowInsets(); android.graphics.Rect ar = new android.graphics.Rect(); dbgAct.getWindowVisibleDisplayFrame(ar);
+                    a = " | Activity: insets底=" + aw.getSystemWindowInsetBottom() + "/" + (Build.VERSION.SDK_INT >= 23 ? String.valueOf(aw.getStableInsetBottom()) : "?") + " 可见区底=" + ar.bottom;
+                }
+                return "调试: 键盘判断=" + (imeOpen(v) ? "开" : "关") + " | ime可见=" + (Build.VERSION.SDK_INT >= 30 && wi != null ? wi.isVisible(android.view.WindowInsets.Type.ime()) : "?")
+                    + " | insets底=" + (wi == null ? "null" : wi.getSystemWindowInsetBottom() + "/" + (Build.VERSION.SDK_INT >= 23 ? String.valueOf(wi.getStableInsetBottom()) : "?"))
+                    + " | 可见区底=" + r.bottom + "/" + v.getResources().getDisplayMetrics().heightPixels + " | 触摸=" + v.isInTouchMode() + " | 放过的↑↓=" + dbgLet + a;
+            } catch (Throwable ex) { return "调试: " + ex; }
         }
     }
 

@@ -44,9 +44,13 @@ for spec in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
   sips -z "$s" "$s" "$ICON" --out "$BUILD/gen/res/mipmap-$d/ic_launcher.png" >/dev/null
 done
 cp -R "$HERE/res/." "$BUILD/gen/res/"
+# 0) 可选: 内置服务器账号。app/android-tv/local/hg-creds.txt(url=... user=... pass=... 各一行; 已在 .gitignore, 不进仓库)
+#    → assets/hg_creds.txt。带了账号的 APK 里账号密码是明文, 只能自己家用、不能外发; 没有这个文件就是普通包(首次使用照旧手填)
+mkdir -p "$BUILD/assets"
+if [ -f "$HERE/local/hg-creds.txt" ]; then cp "$HERE/local/hg-creds.txt" "$BUILD/assets/hg_creds.txt"; CREDS_NOTE="内置了服务器账号"; else CREDS_NOTE="未内置账号"; fi
 "$BT/aapt2" compile --dir "$BUILD/gen/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$AJAR" --manifest "$HERE/AndroidManifest.xml" \
-  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" $DBG "$BUILD/res.zip"   # HG_TV_DEBUG=1 才标 debuggable(WebView 远程调试/run-as 才开); 默认包不开
+  --min-sdk-version 21 --target-sdk-version 34 --version-code "$VCODE" --version-name "$VERSION" $DBG -A "$BUILD/assets" "$BUILD/res.zip"   # HG_TV_DEBUG=1 才标 debuggable(WebView 远程调试/run-as 才开); 默认包不开
 
 # 2) Java → class(ecj, 不需要 JDK) → dex(d8, 直接写进 apk)
 # ecj 只有 compliance ≤ 8 才接受 -bootclasspath(把 android.jar 当系统类)
@@ -63,4 +67,4 @@ mkdir -p "$BUILD/dex"   # d8 只接受目录或 .zip/.jar 当输出, 不认 .apk
 "$BT/apksigner" verify "$OUT/hongguo-tv-v$VERSION.apk"
 cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION$SUF.apk"
 "$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | sed -n '1,8p'   # pipefail 下 head 提前关管道会让前面 SIGPIPE 报错
-echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION$SUF.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))"
+echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION$SUF.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))  [$CREDS_NOTE]"

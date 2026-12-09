@@ -11,3 +11,4 @@ bin/
 app/android-tv/build/
 app/android-tv/out/
 .review/
+app/android-tv/local/

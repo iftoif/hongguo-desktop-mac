@@ -68,7 +68,13 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         sp = getSharedPreferences("hg", MODE_PRIVATE);
         firstRun = !sp.contains("url");   // 首次使用 = 从没保存过地址(必须在写入默认地址之前判断, 否则永远为假)
-        if (firstRun) sp.edit().putString("url", DEFAULT_URL).apply();
+        loadBuiltinCreds();
+        if (firstRun) sp.edit().putString("url", credUrl != null ? credUrl : DEFAULT_URL).apply();
+        // APK 里带了服务器账号 + 这台电视从没配置过: 当作"以前存过"的配置(账号绑定到内置地址的 origin) → 首次设置的框里是填好的, 焦点在「保存」。
+        // 已配置过的电视(升级安装)不动它原来的设置
+        if (!sp.contains("cred_origin") && !sp.contains("user") && !sp.contains("pass") && !(credUser.isEmpty() && credPass.isEmpty())) {
+            sp.edit().putString("user", credUser).putString("pass", credPass).putString("cred_origin", originOf(credUrl != null ? credUrl : DEFAULT_URL)).apply();
+        }
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) dbgAct = getWindow().getDecorView();
 
         root = new FrameLayout(this);
@@ -100,10 +106,31 @@ public class MainActivity extends Activity {
         if (firstRun) {
             // 不能在 onCreate 里直接弹: 此时 Activity 窗口还没拿到焦点, 对话框窗口不会成为焦点窗口 → 遥控器按键全打到后面的 WebView 上(模拟器实测)。
             // 等窗口拿到焦点再弹。首次使用 = 从没保存过地址; 保存过一次以后(哪怕服务器不要账号、用户名留空)就直接加载, 不每次启动都弹
-            pendingSettingsMsg = "首次使用：填服务器地址和登录账号";
+            pendingSettingsMsg = (credUser.isEmpty() && credPass.isEmpty()) ? "首次使用：填服务器地址和登录账号" : "首次使用：服务器地址和账号已经填好，按 OK 保存即进入（要改用遥控器菜单键）";
         } else load();
     }
     private String pendingSettingsMsg;
+    // APK 里内置的服务器账号(可选): 打包时从 app/android-tv/local/hg-creds.txt 塞进 assets/hg_creds.txt, 每行 key=value(url / user / pass)。
+    // 仓库干净构建没有这个文件 → 全是空, 一切照旧。只在"这台电视从没配置过"时当默认值用: 省得用遥控器输账号密码
+    private String credUser = "", credPass = "", credUrl = null;
+    private void loadBuiltinCreds() {
+        try {
+            java.io.InputStream in = getAssets().open("hg_creds.txt");
+            try {
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, "UTF-8"));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    line = line.trim();
+                    int eq = line.indexOf('=');
+                    if (line.isEmpty() || line.charAt(0) == '#' || eq <= 0) continue;
+                    String k = line.substring(0, eq).trim(), v = line.substring(eq + 1);
+                    if (k.equals("url")) credUrl = v;
+                    else if (k.equals("user")) credUser = v;
+                    else if (k.equals("pass")) credPass = v;
+                }
+            } finally { in.close(); }
+        } catch (Exception ignored) {}   // 没有内置文件, 或读不了: 当作没有
+    }
     private boolean firstRun;
 
     // 精确比对 scheme + host + port(整数比较, 不用字符串前缀: "http://host:8788" + "@evil.com/" 这种 userinfo 花招能骗过 startsWith)

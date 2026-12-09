@@ -50,7 +50,8 @@ echo "$R" | jq "assert len(d['items'])>0; print('  ', len(d['items']), '条, 首
 R=$(curl -s -m 60 "$BASE/comments?series_id=$SID&vid=$VID")
 echo "$R" | jq "print('  ', len(d['items']), '条评论')" && ok "/comments" || bad "/comments: ${R:0:200}"
 R=$(curl -s -m 60 "$BASE/related?series_id=$SID")
-echo "$R" | jq "assert len(d['items'])>0; print('  ', [x['title'] for x in d['items'][:4]])" && ok "/related" || bad "/related: ${R:0:200}"
+# 上游有时对某些剧不给 related(12-09 帐中香/耘荒记实测 items=0 但 seasons 有), 只要 items 或 seasons 有一个非空就算通
+echo "$R" | jq "assert (len(d['items'])+len(d['seasons']))>0; print('  ', [x['title'] for x in d['items'][:3]], 'seasons', len(d['seasons']))" && ok "/related" || bad "/related: ${R:0:200}"
 
 echo "== 账号 =="
 R=$(curl -s -m 20 "$BASE/desktop/account/status")

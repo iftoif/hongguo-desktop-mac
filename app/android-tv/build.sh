@@ -36,7 +36,8 @@ if [ ! -f "$KS" ]; then
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 fi
 
-rm -rf "$BUILD" "$OUT"; mkdir -p "$OUT" "$BUILD/gen/res" "$BUILD/classes"
+rm -rf "$BUILD"; mkdir -p "$OUT" "$BUILD/gen/res" "$BUILD/classes"
+rm -f "$OUT/hongguo-tv-v$VERSION$SUF.apk" "$OUT/hongguo-tv-v$VERSION$SUF.apk.idsig" "$OUT/$APPNAME-TV-v$VERSION$SUF.apk"   # 只清掉这次要出的这个包(以前把整个 out/ 删光: 出调试包会顺手删掉上一次出的正式包, 以及自己放进 out/ 的别的文件)
 
 # 1) 图标(从 macOS 图标切各密度) + 资源
 for spec in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
@@ -63,8 +64,8 @@ mkdir -p "$BUILD/dex"   # d8 只接受目录或 .zip/.jar 当输出, 不认 .apk
 # 3) 对齐 + 签名 + 校验
 "$BT/zipalign" -f -p 4 "$BUILD/base.apk" "$BUILD/aligned.apk"
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
-  --out "$OUT/hongguo-tv-v$VERSION.apk" "$BUILD/aligned.apk"
-"$BT/apksigner" verify "$OUT/hongguo-tv-v$VERSION.apk"
-cp "$OUT/hongguo-tv-v$VERSION.apk" "$OUT/$APPNAME-TV-v$VERSION$SUF.apk"
-"$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | sed -n '1,8p'   # pipefail 下 head 提前关管道会让前面 SIGPIPE 报错
-echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION$SUF.apk ($(du -h "$OUT/hongguo-tv-v$VERSION.apk" | cut -f1))  [$CREDS_NOTE]"
+  --out "$OUT/hongguo-tv-v$VERSION$SUF.apk" "$BUILD/aligned.apk"
+"$BT/apksigner" verify "$OUT/hongguo-tv-v$VERSION$SUF.apk"
+cp "$OUT/hongguo-tv-v$VERSION$SUF.apk" "$OUT/$APPNAME-TV-v$VERSION$SUF.apk"
+"$BT/aapt2" dump badging "$OUT/hongguo-tv-v$VERSION$SUF.apk" | grep -E "^package|sdkVersion|targetSdkVersion|application-label:|launchable|leanback|uses-feature" | sed -n '1,8p'   # pipefail 下 head 提前关管道会让前面 SIGPIPE 报错
+echo; echo "✅ $OUT/$APPNAME-TV-v$VERSION$SUF.apk ($(du -h "$OUT/hongguo-tv-v$VERSION$SUF.apk" | cut -f1))  [$CREDS_NOTE]"

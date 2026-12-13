@@ -25,18 +25,38 @@
   .card { position:relative; }
 .card .ph { width:100%; aspect-ratio:3/4; display:flex; align-items:center; justify-content:center; background:linear-gradient(135deg,#2b2b36,#16161c); color:#8a8a99; font-size:30px; font-weight:700; }
 .card .cover { position:absolute; left:0; top:0; width:100%; aspect-ratio:3/4; object-fit:cover; background:#333; }
+  /* 老内核(Chromium <88)不认 aspect-ratio: 海报位按 3:4 给个固定高度(卡片约 150px 宽 / 相关推荐 110px 宽), 不然整张卡片塌成一行字 */
+  @supports not (aspect-ratio:3/4) { .card .ph, .card .cover { height:200px; } .rel .card .ph, .rel .card .cover { height:147px; } }
+  /* 老内核(Chromium 84 以前)的弹性布局不认 gap: 标签、集号、按钮全挤在一起没间距 → 用外边距顶上。
+     判断用 content-visibility(85 起才有): 走这条路的内核里把 gap 设回 0, 免得 84 这一个版本两头都算 */
+  @supports not (content-visibility:hidden) {
+    header,.tabs,.sub,.eps,#resume,.row,.cm,.rel,#seasons,.jumprow { gap:0; }
+    header>* { margin:0 10px 10px 0; } header { padding-bottom:0; }
+    .tabs>* { margin-right:6px; }
+    .sub>* { margin:0 8px 8px 0; } .sub { padding-bottom:0; }
+    .eps>* { margin:0 6px 6px 0; } .eps { margin-bottom:6px; }
+    #resume>* { margin-right:12px; }
+    .row>* { margin:0 8px 8px 0; } .row { margin-bottom:2px; }
+    .cm>* { margin-right:10px; }
+    .rel>* { margin-right:10px; }
+    #seasons>* { margin:0 6px 6px 0; } #seasons { margin-bottom:-4px; }
+    .jumprow>* { margin-right:6px; }
+  }
   .card .info { padding:8px; }
   .card .t { font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .card .m { font-size:12px; color:#999; margin-top:3px; }
   .badge { display:inline-block; background:#ff6b35; color:#fff; font-size:10px; padding:1px 5px; border-radius:3px; margin-left:4px; }
   .rk { display:inline-block; background:#444; color:#ffd166; font-size:10px; padding:1px 5px; border-radius:3px; margin-right:4px; }
-  #modal { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:20; }
+  #modal { position:fixed; left:0; top:0; right:0; bottom:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:20; }
   #modal .box { background:#1f1f1f; border-radius:10px; width:min(760px,92vw); max-height:88vh; overflow:auto; padding:20px; }
   .eps { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
   .ep { width:42px; height:34px; display:flex; align-items:center; justify-content:center; background:#2a2a2a; border-radius:5px; cursor:pointer; font-size:13px; }
   .ep:hover,.ep.sel { background:#ff6b35; }
   .ep.seen { box-shadow: 0 0 0 2px #ffc23d inset; }   /* 上次看到的集 */
-  .ep:focus-visible,.card:focus-visible,.sn:focus-visible,.close:focus-visible,.tab:focus-visible,button:focus-visible,select:focus-visible { outline:2px solid #ff6b35; outline-offset:1px; }   /* 遥控器/键盘焦点 */
+  .ep:focus,.card:focus,.sn:focus,.close:focus,.tab:focus,button:focus,select:focus { outline:2px solid #ff6b35; outline-offset:1px; }   /* 遥控器/键盘焦点 */
+  /* 支持的内核里鼠标点的不出框(和以前 :focus-visible 的效果一样); 不认 :focus-visible 的老内核会整条丢掉这个选择器 → 任何焦点都出框
+     (老电视上"看得到焦点"比"鼠标点完不出框"重要: 以前那条规则在老内核上整条失效, 遥控器走到哪都看不见焦点) */
+  .ep:focus:not(:focus-visible),.card:focus:not(:focus-visible),.sn:focus:not(:focus-visible),.close:focus:not(:focus-visible),.tab:focus:not(:focus-visible),button:focus:not(:focus-visible),select:focus:not(:focus-visible) { outline:none; }
   #resume { display:flex; align-items:center; gap:12px; margin:8px 0 2px; padding:8px 12px; border-radius:8px; background:#2b2318; border:1px solid #5a4520; font-size:13px; color:#f1d9a8; }
   #resume:empty { display:none; }
   #resume button { background:#ff6b35; border:none; color:#fff; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
@@ -52,10 +72,10 @@
   /* 容器全屏(含弹幕层): 视频铺满屏幕, 等比留黑边 */
   #player:fullscreen, #player:-webkit-full-screen { max-height:none; border-radius:0; margin:0; width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
   #player:fullscreen video, #player:-webkit-full-screen video { max-height:none; width:100%; height:100%; object-fit:contain; }
-  #dm { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  #dm { position:absolute; left:0; top:0; right:0; bottom:0; pointer-events:none; overflow:hidden; }
   /* 容器全屏时左上角给一个明确的退出按钮(Esc 之外的退路; 系统绿色按钮在 WebKit 全屏窗口里不可靠) */
   #exitfs { display:none; }
-  #player.cssfs { position:fixed; inset:0; z-index:9999; max-height:none; border-radius:0; margin:0; }
+  #player.cssfs { position:fixed; left:0; top:0; right:0; bottom:0; z-index:9999; max-height:none; border-radius:0; margin:0; }
   #player.cssfs video { width:100%; height:100%; max-height:none; object-fit:contain; background:#000; }
   body.hgfs { overflow:hidden; }
   #np { position:absolute; left:56px; top:12px; z-index:5; font-size:13px; color:#e6e6e6; background:rgba(0,0,0,.45); padding:3px 9px; border-radius:4px; opacity:0; transition:opacity .4s; pointer-events:none; max-width:70%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -104,7 +124,7 @@
   const fix = root => { if(!(root instanceof Element)) return; const list = root.matches(SEL) ? [root] : []; list.push(...root.querySelectorAll(SEL)); list.forEach(el => { if(!el.hasAttribute('tabindex')) el.tabIndex = 0; }); };
   const boot = () => { fix(document.body); new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(fix))).observe(document.body, {childList:true, subtree:true}); };
   if(document.body) boot(); else document.addEventListener('DOMContentLoaded', boot);
-  document.addEventListener('keydown', e => { if((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches(SEL)){ e.preventDefault(); e.target.click(); } });
+  document.addEventListener('keydown', e => { if((e.key === 'Enter' || e.key === ' ' || e.key === 'Select' || e.keyCode === 23) && e.target && e.target.matches && e.target.matches(SEL)){ e.preventDefault(); e.target.click(); } });   // 老内核的 OK 可能报 keyCode 23 / Select 而不是 Enter
 })();
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));   // 所有上游文本进 innerHTML 前必须转义(标题/昵称/评论/错误信息都是不可信的)
@@ -142,25 +162,28 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
 // ---- 账号(红果手机账号: 验证码登录/云端历史/收藏) ----
 // acct = null(还没拿到状态) | {error} (状态接口失败: 不能当成"未登录", 否则用户以为登录丢了) | 状态对象
 let acct = null;
+let acctRefreshSeq = 0;
 async function acctRefresh(){
-  let lastErr = '';
+  let lastErr = ''; const my = ++acctRefreshSeq;
   for(let i=0;i<3;i++){   // 刚启动时首个请求可能撞上 Basic Auth 弹框/服务重启, 重试而不是直接判未登录
-    try{ acct = await get('/desktop/account/status',{}); lastErr=''; break; }
+    try{ const r = await get('/desktop/account/status',{}); if(my !== acctRefreshSeq) return; acct = r; lastErr=''; break; }
     catch(e){ lastErr = e.message||String(e); await new Promise(r=>setTimeout(r, 700+i*700)); }
   }
+  if(my !== acctRefreshSeq) return;
   if(lastErr) acct = {error:lastErr};
   renderAcct();
 }
 function renderAcct(){
   if(view!=='account') return;
-  if(acct===null){ sub.innerHTML = '<span style="color:#888">账号状态读取中…</span>'; grid.innerHTML=''; return; }
+  const TVSET = (window.HGAndroid && HGAndroid.openSettings) ? '<button onclick="HGAndroid.openSettings()" style="margin-right:8px" title="服务器地址 / 登录账号(遥控器没有菜单键的电视从这里进)">⚙ 电视设置</button>' : '';   // 电视壳: 很多遥控器没有菜单键, 账号页留一个进服务器设置的入口(网页/苹果 App 没有这个接口, 不显示)
+  if(acct===null){ sub.innerHTML = TVSET + '<span style="color:#888">账号状态读取中…</span>'; grid.innerHTML=''; return; }
   if(acct.error){
-    sub.innerHTML = `<span style="color:#c66">账号状态读取失败: ${esc(acct.error)}</span> <button onclick="acctRefresh()">重试</button>`;
+    sub.innerHTML = TVSET + `<span style="color:#c66">账号状态读取失败: ${esc(acct.error)}</span> <button onclick="acctRefresh()">重试</button>`;
     grid.innerHTML = '<div style="color:#888;padding:20px">登录态保存在服务器上, 不会因为重开 App 丢失; 这里只是暂时连不上状态接口。</div>';
     return;
   }
   if(acct.loggedIn){
-    sub.innerHTML = `<span style="color:#9c9">已登录: ${esc(acct.userName||acct.mobile||acct.uid)}</span>
+    sub.innerHTML = TVSET + `<span style="color:#9c9">已登录: ${esc(acct.userName||acct.mobile||acct.uid)}</span>
       <button onclick="acctLogout()">退出登录</button> <button onclick="acctRemote(false,true)">↻ 云端历史/收藏</button>
       ${acct.sync&&acct.sync.state?`<span style="color:#666">同步: ${esc(acct.sync.state)}${acct.sync.pending?' (待传 '+esc(acct.sync.pending)+')':''}</span>`:''}`;
     grid.innerHTML = '<div style="color:#888;padding:20px">点击「云端历史/收藏」拉取; 看过的剧会同步到手机 App。</div>';
@@ -169,7 +192,7 @@ function renderAcct(){
     sub.innerHTML = `<input id="mobi" placeholder="手机号" style="width:130px" inputmode="numeric">
       <input id="vcode" placeholder="验证码" style="width:90px" inputmode="numeric">
       <button onclick="acctSend()">发验证码</button>
-      <button onclick="acctLogin()">登录</button>
+      <button onclick="acctLogin()">登录</button>${TVSET}
       <span id="ast" style="color:#888;font-size:12px"></span>`;
     grid.innerHTML = '<div style="color:#888;padding:20px">登录红果账号后可同步手机端的观看历史与收藏。</div>';
   }
@@ -220,7 +243,7 @@ async function acctRemote(more, force){
   if(aseq!==acctSeq || view!=='account') return;   // 期间切了页/又点了一次: 旧结果丢弃
   // #grid 本身是 auto-fill 网格: 片区必须用 grid-column:1/-1 占满整行, 内部再用自己的网格, 否则标题和卡片各占一个 150px 格子、卡片竖着叠成一列
   const card = h => `<div class="card" data-sid="${esc(h.seriesId)}" data-title="${esc(h.title||'')}">
-      <div class="ph">${esc((h.title||'?').slice(0,1))}</div><img class="cover" src="${esc(h.cover||'')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
+      <div class="ph">${esc((h.title||'?').slice(0,1))}</div><img class="cover" src="${esc(HGAPP && h.cover ? '/img?url=' + encodeURIComponent(h.cover) : (h.cover||''))}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
       <div class="info"><div class="t" title="${esc(h.title||'')}">${esc(h.title||h.seriesId)}</div>${h.episode?`<div class="m">看到第 ${esc(h.episode)} 集${h.total?' / '+esc(h.total):''}</div>`:''}</div></div>`;
   let html='';
   grid.onclick = ev => { const c = ev.target.closest && ev.target.closest('.card[data-sid]'); if(c && c.dataset.sid) openSeries(c.dataset.sid, c.dataset.title); };   // 事件委托: 点卡片打开剧
@@ -235,7 +258,7 @@ async function acctRemote(more, force){
 }
 async function acctFav(btn){
   const on = !btn.classList.contains('on');
-  try{ await post('/desktop/account/favorite',{series_id:curId,favorite:on}); btn.classList.toggle('on',on); btn.textContent = on?'♥ 已收藏':'♥ 收藏'; }catch(e){ alert(e.message); }
+  try{ await post('/desktop/account/favorite',{series_id:curId,favorite:on}); btn.classList.toggle('on',on); btn.textContent = on?'♥ 已收藏':'♥ 收藏'; }catch(e){ const t = '收藏没成功: ' + (e.message || '服务器没响应'); toast(t); }   // 电视上别弹系统 alert(会抢走窗口焦点): 写在画面上的提示浮层, 4 秒后收
 }
 
 const BOARDS_FALLBACK = [{id:'recommend',name:'推荐榜'},{id:'hot',name:'热播榜'},{id:'new',name:'新剧榜'},{id:'real',name:'真人剧榜'},{id:'comic',name:'漫剧榜'},{id:'ai',name:'AI剧榜'}];
@@ -248,10 +271,10 @@ async function fillBoards(sel){
   sel.onchange = ()=>{ localStorage.hqb = sel.value; doRank(); };
 }
 function renderSub(){
-  grid.innerHTML='';
+  gridSeq++; grid.innerHTML='';
   if(view==='search'){
     sub.innerHTML = `<input id="qq" placeholder="输入剧名" style="flex:1;min-width:200px"><button onclick="doSearch()">搜索</button>`;
-    document.getElementById('qq').onkeydown = e => { if(e.key==='Enter') doSearch(); };
+    document.getElementById('qq').onkeydown = e => { if(e.key==='Enter' || e.key==='Select' || e.keyCode===23){ if(!e.repeat) doSearch(); } };   // 有的电视内核把遥控器 OK 报成 keyCode 23
   } else if(view==='account'){
     // 每次 tab 都重新读状态: acct 只在登录/退出时更新过, 重开 App 后直接点进来会停在初始值(以前显示成"未登录")
     if(acct===null || acct.error) renderAcct();
@@ -268,9 +291,10 @@ function renderSub(){
     doLatest();
   }
 }
-async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; try{ cards((await get('/search',{q:v})).results); }catch(e){ grid.innerHTML='错误: '+esc(e.message); } }
-async function doRank(){ grid.innerHTML='加载中...'; try{ const r=await get('/rank',{board:document.getElementById('board').value,limit:30}); document.getElementById('bmode').textContent = r.name||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+esc(e.message); } }
-async function doLatest(){ grid.innerHTML='加载中...'; try{ const r=await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60}); document.getElementById('lmode').textContent = r.mode||''; cards(r.items); }catch(e){ grid.innerHTML='错误: '+esc(e.message); } }
+let gridSeq = 0;   // 搜索/榜单/上新: 只认最后一次请求(快速切页时旧请求晚到, 以前会把新页面盖成"错误: ...")
+async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; const my=++gridSeq, vw=view; try{ const r=await get('/search',{q:v}); if(my!==gridSeq || vw!==view) return; cards(r.results); }catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
+async function doRank(){ grid.innerHTML='加载中...'; const my=++gridSeq, vw=view; try{ const r=await get('/rank',{board:document.getElementById('board').value,limit:30}); if(my!==gridSeq || vw!==view) return; document.getElementById('bmode').textContent = r.name||''; cards(r.items); }catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
+async function doLatest(){ grid.innerHTML='加载中...'; const my=++gridSeq, vw=view; try{ const r=await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60}); if(my!==gridSeq || vw!==view) return; document.getElementById('lmode').textContent = r.mode||''; cards(r.items); }catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
 
 function cards(list){
   if(!list||!list.length){ grid.innerHTML='无结果'; return; }
@@ -289,8 +313,10 @@ function cards(list){
 
 const modal=document.getElementById('modal'), box=document.getElementById('box');
 let lastOpener = null;   // 打开详情时聚焦的那张卡片/季标签: 关详情时把焦点还给它(遥控器不用从头再找)
-function closeModal(){ if(isCssFs()) exitCssFs(true); setInert(behindModal(), false); setInert(aroundPlayer(), false); modal.style.display='none'; playSeq++; fsKick++; openSeq++; curId = null; dropPrefetch(); stopDanmaku(); keepScreen(false); if(dmHideFn) dmHideFn();
-  if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); }catch(e){} }
+function closeModal(){ if(isCssFs()) exitCssFs(true);
+  if(videoEl && !videoEl.paused && typeof videoEl.onpause === 'function'){ try{ videoEl.onpause(); }catch(e){} }   // 关页前把这一集的进度补报上去(以前直接作废, 最后最多 29 秒的进度丢了)
+  setInert(behindModal(), false); setInert(aroundPlayer(), false); modal.style.display='none'; playSeq++; fsKick++; openSeq++; curId = null; epDead = false; epRetry = null; epFail = null; stopStall(); curEpIdx = -1; dropPrefetch(); stopDanmaku(); keepScreen(false); msState(false); if(dmHideFn) dmHideFn();   // msState: 这里拆掉 <video> 后它不会再发 pause 事件, 不显式置停的话媒体会话一直显示"在播"
+  if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 关页就放开解码器和缓冲(电视的硬解通道有限; 以前关了详情还一直占着)
   try{ if(lastOpener && document.contains(lastOpener) && lastOpener.offsetParent !== null) lastOpener.focus({preventScroll:true}); }catch(e){ document.activeElement && document.activeElement.blur && document.activeElement.blur(); }
   lastOpener = null; }
 modal.onclick = e => { if(e.target===modal) closeModal(); };
@@ -298,9 +324,11 @@ let curEps=[], curId=null, curVid=null, openSeq=0;
 async function openSeries(sid, title){
   const oseq=++openSeq;   // 快速连点两部剧: 旧剧的 /episodes 响应晚到时丢弃, 否则面板显示 A 的集数却是 B 的 id
   if(isCssFs()) exitCssFs(true);   // 全屏中换剧(遥控器焦点曾能跑到后面): 先退全屏, 否则 body.hgfs/窗口全屏卡住
+  if(videoEl && !videoEl.paused && typeof videoEl.onpause === 'function'){ try{ videoEl.onpause(); }catch(e){} }   // 换剧前补报进度
   if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 拆掉的 <video> 不会发 pause → 这里显式停
-  keepScreen(false); if(dmHideFn) dmHideFn();
+  keepScreen(false); msState(false); epFail = null; stopStall(); if(dmHideFn) dmHideFn();
   if(!(document.activeElement && modal.contains(document.activeElement))) lastOpener = document.activeElement;   // 记住是谁打开的(详情里的季标签不算)
+  curEpIdx = -1;   // 换了剧: 还没播过(-1)。以前留着上一部剧的集号, 还没起播就按遥控器「下一集」会跳进新剧的中间
   curId=sid; curTitle=title||''; curCover=''; stopDanmaku(); playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; setInert(aroundPlayer(), false); modal.style.display='flex'; setInert(behindModal(), true); box.innerHTML='<span class="close" onclick="closeModal()">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
@@ -344,7 +372,7 @@ async function openSeries(sid, title){
     document.getElementById('dmsw').onchange = e => { localStorage.hqdm = e.target.checked?'1':'0'; if(!e.target.checked) stopDanmaku(); else if(curVid) startDanmaku(curVid); };
     setupDmCfg();
     document.getElementById('jump').onkeydown = e => {
-      if(e.key === 'Enter'){ e.preventDefault(); doJump(); return; }
+      if(e.key === 'Enter' || e.key === 'Select' || e.keyCode === 23){ e.preventDefault(); if(!e.repeat) doJump(); return; }
       // 原生 number 框会吃掉 ↑↓ 来调数值, 遥控器进去就出不来: 这里用文本框, ↑↓ 自己接成移焦点
       if(e.key === 'ArrowUp'){ e.preventDefault(); (document.querySelector('#pctl button[onclick*="toggleFull"]') || document.querySelector('#resume button') || document.querySelector('.close')).focus(); }   // 起播后上面是工具栏(⛶), 没起播是"继续播放"
       else if(e.key === 'ArrowDown'){ e.preventDefault(); const ep = document.querySelector('.ep.seen') || document.querySelector('.eps .ep'); if(ep) ep.focus(); }
@@ -452,40 +480,112 @@ let videoEl=null, playerEl=null;
 function ensurePlayer(p){
   if(videoEl && document.body.contains(videoEl)) return videoEl;
   p.innerHTML = `<div id="player"><video id="hgv" controls playsinline preload="metadata"></video><div id="dm"></div><button id="exitfs" title="退出全屏(Esc)" onclick="toggleFull()">⤢</button><div id="np"></div>
-      <div id="pmsg" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#eee;font-size:14px"></div></div>
+      <div id="pmsg" style="position:absolute;left:0;top:0;right:0;bottom:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#eee;font-size:14px"></div></div>
     <div id="pctl" style="margin:4px 0"></div><div id="pinfo" style="font-size:13px;color:#9c9;white-space:pre-wrap"></div>`;
   videoEl=document.getElementById('hgv'); playerEl=document.getElementById('player');
   videoEl.addEventListener('dblclick', toggleFull);     // 双击 = 容器全屏(弹幕一起全屏)
+  document.getElementById('exitfs').addEventListener('keydown', e => { if(e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp'){ e.preventDefault(); try{ videoEl && videoEl.focus({preventScroll:true}); }catch(_){} } });   // ↑ 也不交给系统(老内核没有 inert, 会跳到画面后面的控件上)   // ⤢ 在左上角, 画面把它整个包住: 系统方向导航找不到"下面"的元素 → ↓/←/→ 回到画面(以前上去了就只能按 OK = 退出全屏)
   document.getElementById('pctl').addEventListener('keydown', e => { if(e.key === 'ArrowDown'){ const j = document.getElementById('jump'); if(j){ e.preventDefault(); j.focus(); } } });   // 遥控器: 工具栏里按 ↓ 直接到"跳到第 N 集"(系统的方向导航会越过输入框落到集号区; pctl 的内容每集重写, 监听挂在容器上)
   if(window.HGFS && !isCssFs()){ const p0 = playerEl; setTimeout(() => { if(window.HGFS && playerEl === p0 && p0 && !isCssFs() && getComputedStyle(modal).display !== 'none') enterCssFs(false); }, 0); }   // 窗口已经全屏(⌘F 后才起播 / 全屏中刷新): 播放器直接铺满, 不再给壳发 fs(窗口已经是了)
   return videoEl;
 }
+// 这一集"没播起来"的统一状态(拿不到播放地址 / 地址出错重试后仍失败): 画面上按 OK = 重来一次。
+// 以前"接口报错/断网/超时, 拿不到播放地址"这条只写在全屏时被画面盖住看不见的那行小字上 → 电视上按下一集表现为"点了没反应", OK 也只是把上一集接着放
+let epPosT = 0;   // 这一集最近一次走到的位置(出错时用来接着放: 有的内核报错后 currentTime 会归零, 不能等 2 秒重试时再读)
+let stallTimer = null, stallMs = 0, stallN = 0, stallT = -1, epFail = null;   // 「一直等不到数据」看门狗: 网络断了(路由器重启/无线掉了)内核只会停在最后一帧, 不报错也不超时(WebView 91 实测 100 秒都没动静)
+function stopStall(){ stallMs = 0; stallT = -1; if(stallTimer){ clearInterval(stallTimer); stallTimer = null; } }
+function stallTick(){   // 每 2 秒看一眼正在播的这集: 没暂停、没出错, 播放时间却没往前走 = 在等数据。只看 readyState 不够(实测卡死时它还报 4), 所以直接看时间走没走
+  const v = videoEl; if(!v || !v.isConnected || !epFail){ stopStall(); return; }
+  if(bgStop() || v.paused || v.ended || v.error || v.seeking || epDead){ stallMs = 0; stallT = -1; return; }
+  const t = v.currentTime;
+  if(stallT < 0 || t > stallT + 0.3){ stallT = t; stallMs = 0; return; }   // 时间在往前走 = 没卡
+  stallMs += 2000;
+  const idx = curEpIdx, first = stallN === 0;
+  if(first && stallMs === 10000) pmsg('第'+idx+'集 · 网络慢, 正在缓冲…');
+  const limit = !first ? 14000 : ((v.readyState < 2 && !(epPosT > 0)) ? 46000 : 22000);   // 还一帧都没出来的(刚开始加载)多等一会儿, 慢网络不该被误判; 自动重试之后又卡的, 不用让用户再干等 22 秒
+  if(stallMs < limit) return;
+  stallMs = 0; stallT = -1;
+  if(stallN >= 2){ pmsg(''); epFail('网络卡住(一直等不到数据)'); return; }   // 这集里第 3 次卡住: 按「播放失败」处理, 等用户按 OK
+  stallN++; pmsg('第'+idx+'集 · 网络卡住了, 正在重试…'); retryVideo(v, Math.floor(epPosT));   // 带着位置重载(网络回来了就能接着放)
+}
+let epDead = false, epRetry = null;   // epDead: 当前这集没播起来(拿不到播放地址 / 地址出错重试后仍失败); epRetry: 该怎么重来(重新解析这一集, 带上出错时的位置)
+function bgStop(){ try{ return !!(window.HGAndroid && document.hidden); }catch(_){ return false; } }   // 只针对电视壳: 退到后台(按过 HOME)就不在后台起播/重载。网页、苹果 App 的后台标签页照旧连播, 不受影响
+function pfOff(hard){   // 记下「这台设备的内核不适合预加载下一集」。以前出一次错就永久关: 服务器偶发 502、网络抖一下也会把预加载永久关掉
+  let st = {}; try{ st = JSON.parse(localStorage.hqpfs || '{}') || {}; }catch(_){}
+  st.n = hard ? 9 : (Number(st.n) || 0) + 1; st.at = Date.now();   // hard: 采用预加载元素后 10 秒都没播起来(实锤); 单次流出错只记一笔, 两笔才关
+  try{ localStorage.hqpfs = JSON.stringify(st); if(st.n >= 2) localStorage.hqpfoff = String(st.at); }catch(_){}
+}
+function pfOK(){ try{ localStorage.removeItem('hqpfs'); }catch(_){} }   // 采用预加载元素真的播起来了: 之前记的那一笔清掉
+function pfAllowed(){   // 关过预加载的, 14 天后再给一次机会(换过网络、服务器更新后可能就好了; 再不行看门狗会再关 14 天)
+  try{ const t = Number(localStorage.hqpfoff || 0) || 0; if(!t) return true;
+    if(Date.now() - t > 14 * 86400000){ localStorage.removeItem('hqpfoff'); localStorage.removeItem('hqpfs'); return true; } return false; }catch(_){ return true; }
+}
+function toast(t){   // 不依赖播放器的提示条(详情页还没起播时也要能用, 比如"收藏没成功"); 不抢焦点, 4 秒后自己消失
+  const m = document.createElement('div'); m.textContent = t; m.setAttribute('role', 'status');
+  m.style.cssText = 'position:fixed;z-index:9999;left:50%;top:12%;transform:translateX(-50%);padding:10px 18px;border-radius:8px;background:rgba(0,0,0,.85);color:#eee;font-size:15px;max-width:80vw;text-align:center;pointer-events:none';
+  document.body.appendChild(m); setTimeout(() => m.remove(), 4000);
+}
+function retryCur(v){ const f = epRetry; epDead = false; if(typeof f === 'function'){ try{ pmsg('重试中…'); return f(); }catch(_){} } return retryVideo(v); }
+function failStart(idx, seq, sid, why, resumePos, auto){   // 拿不到播放地址(接口报错/断网/超时): 自动重来过一次还失败, 就停在提示上等用户按 OK
+  // (以前拿"15 秒内同一集又失败"来判断重来过没有: 接口拖到 13 秒以上才失败时, 每次都算第一次 → 一直自动重试下去)
+  epDead = true; epRetry = () => playEp(idx, resumePos, true); keepScreen(false); msState(false);
+  const giveUp = () => { const o = videoEl; if(o && !o.paused){ try{ o.pause(); }catch(_){} }   // 上一集还在"播放失败"的提示底下出声: 停掉, 画面和提示对得上
+    pmsg('第'+idx+'集 · 播放失败: 按 OK 再试一次; 或按返回键退出全屏后重新点这一集 / 换个清晰度'); pinfo('播放失败: ' + why); };
+  if(auto) return giveUp();
+  pmsg('第'+idx+'集 · 没拿到播放地址, 2 秒后自动重试…'); pinfo('没拿到播放地址: ' + why);
+  setTimeout(() => { if(seq !== playSeq) return; if(bgStop()) giveUp(); else playEp(idx, resumePos, true); }, 2000);
+}
 function pmsg(t){ const m=document.getElementById('pmsg'); if(!m) return; if(!t){ m.style.display='none'; return; } m.textContent=t; m.style.display='flex'; }
 function pinfo(t){ const i=document.getElementById('pinfo'); if(i) i.textContent=t; }
+function retryVideo(v, pos){ if(bgStop()) return false; try{ const s = v.currentSrc || v.src; if(!s) return false;
+  if(pos > 0){ const once = () => { v.removeEventListener('loadedmetadata', once); try{ if((v.currentSrc || v.src) === s && isFinite(v.duration) && pos < v.duration - 1) v.currentTime = pos; }catch(_){} }; v.addEventListener('loadedmetadata', once); }   // 从出错的地方接着放(以前从头放)
+  v.src = s; v.load(); v.play().catch(()=>{}); return true; }catch(_){ return false; } }   // 出错后换源重载(同一个地址): 相当于用户重新点了一次这一集
 const HGAPP = !!window.HGApp || /HGApp\//.test(navigator.userAgent) || /; wv\)/.test(navigator.userAgent);   // App 壳: macOS WKWebView 注入 window.HGApp; Android 壳在 UA 后缀加 HGApp/1(有的 WebView 内核 UA 里没有 wv 标记)。全屏走"窗口全屏 + 容器铺满", 不走 WebKit 元素全屏
 // 遥控器/键盘: video 聚焦时 OK(Enter)/空格 = 暂停/继续(Chromium 的原生控件只认空格, 电视遥控器的 OK 到页面是 Enter)
 document.addEventListener('keydown', e => { const t = e.target; if(!(t && t.tagName === 'VIDEO')) return;
   if(e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;   // WebKit 原生控件已处理过(Safari 里会切两次)/组合键
-  const ok = e.key === 'Enter' || e.key === ' ' || e.keyCode === 23, lr = e.key === 'ArrowLeft' || e.key === 'ArrowRight', dn = e.key === 'ArrowDown';
-  if(!ok && !lr && !dn) return;
+  const ok = e.key === 'Enter' || e.key === ' ' || e.keyCode === 23, lr = e.key === 'ArrowLeft' || e.key === 'ArrowRight', dn = e.key === 'ArrowDown', up = e.key === 'ArrowUp';
+  if(!ok && !lr && !dn && !up) return;
   e.preventDefault();   // 认下的键先拦掉默认行为——长按时的重复事件也要拦, 否则原生控件会在重复事件上自己动(空格反复暂停继续)
   if(e.repeat) return;  // 长按 OK/空格/方向键: 只认第一下
-  if(ok){ if(t.paused){ t.play().catch(()=>{}); } else t.pause(); }
+  if(ok){ if(t.error || epDead){ retryCur(t); return; } if(t.paused){ t.play().catch(()=>{}); } else t.pause(); }   // 播放出错/没播起来时画面上按 OK = 重来
   else if(dn && !isCssFs()){   // 平时 ↓ = 去工具栏的 ⛶。不拦的话原生控件会先在自己内部挪焦点(模拟器实测连按 3 下没反应, 第 4 下跳到别的按钮)
     const nx = document.querySelector('#pctl button[onclick*="toggleFull"]') || document.querySelector('.ep.sel') || document.querySelector('.eps .ep');
     if(nx) nx.focus();
   }   // 全屏里 ↓ 只拦不移: 焦点留在画面上(挪到 ⤢ 的话再按 OK 就直接退出全屏了); ⤢ 用 ↑ 过去
+  else if(up){ const ux = isCssFs() ? document.getElementById('exitfs') : (document.getElementById('dmcfg') || document.querySelector('#resume button') || document.querySelector('.close')); if(ux){ try{ ux.focus({preventScroll:true}); }catch(_){} } }   // 全屏里 ↑ = ⤢(不靠系统方向导航)   // 小窗 ↑ = 去上面的选项区(⚙ 弹幕设置; 没有就去"继续播放"/关闭)。不接的话: 上面几行被滚出视野后内核一次只滚 40 像素, 得按四五下; 路上还会被"继续播放"横幅带偏(从它按 ←, 内核会跳到下面的跳集框)
   else if(lr) t.currentTime = Math.max(0, Math.min((t.duration || 1e9) - 1, t.currentTime + (e.key === 'ArrowRight' ? 10 : -10)));   // ←/→ = 快退/快进 10 秒(Android WebView 的原生控件不响应方向键)
 });
-// 弹幕设置面板里的滑块: 原生 range 吃掉全部四个方向键(↑↓也改值), 遥控器进去就出不来 → ↑↓ 改为在面板内上下移动焦点, ←→ 调值
+// 弹幕设置(齿轮 ⚙ + 弹出的面板): 面板开着时 ↑↓ 在「齿轮 → 字号 → 显示区域 → 透明度 → 关闭」之间循环, 焦点不跑出面板。
+// 以前只接"面板里面"的按键: 面板打开后焦点还停在齿轮上, 这时按 ↑↓ 走的是系统方向导航 → 焦点跳到面板外面的「范围」输入框(WebView 91 实测复现)。
+// 面板里「关闭」按钮上的 ←→ 也不交给系统(会跳到旁边的输入框); 滑块的 ←→ 照旧调值
+// (原生 range 吃掉全部四个方向键: ↑↓ 也改值, 遥控器进去就出不来 → ↑↓ 改成移焦点)
 document.addEventListener('keydown', e => {
-  const t = e.target; if(!(t && t.matches && t.matches('input[type=range], #dmopt button'))) return; if(e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-  const pop = t.closest('#dmopt'); if(!pop) return;
+  const t = e.target; if(!(t && t.matches && t.matches('#dmcfg, #dmopt input, #dmopt button'))) return;
+  if(e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const pop = document.getElementById('dmopt'); if(!pop || pop.style.display === 'none') return;   // 面板收着: 齿轮上的方向键照旧(系统方向导航)
   const list = [document.getElementById('dmcfg'), ...pop.querySelectorAll('input, button')].filter(Boolean); const i = list.indexOf(t); if(i < 0) return;
-  e.preventDefault(); const n = list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length]; n.focus();
+  if(t.matches('input[type=range]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')){ if((e.key === 'ArrowLeft' && +t.value <= +t.min) || (e.key === 'ArrowRight' && +t.value >= +t.max)) e.preventDefault(); return; }   // 滑块: ←→ 调值; 已经顶到头/尾就不交给系统(有的内核会把焦点挪到面板外面)
+  e.preventDefault();   // 其余方向键不交给系统: 焦点留在面板这一圈里
+  if(e.key === 'ArrowLeft' || e.key === 'ArrowRight') return;
+  const n = list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length]; n.focus();
 });// 任何 video 元素暂停/播完 → 解除"屏幕不休眠"(capture 阶段接住不冒泡的 pause/ended; 换元素也不丢)
-['pause', 'ended'].forEach(ev => document.addEventListener(ev, e => { if(e.target && e.target.tagName === 'VIDEO') keepScreen(false); }, true));
-function keepScreen(on){ try{ if(window.HGAndroid && HGAndroid.keepScreenOn) HGAndroid.keepScreenOn(!!on); }catch(_){} try{ window.webkit?.messageHandlers?.hg?.postMessage?.({cmd:'keep', on: !!on}); }catch(_){} }   // 播放中不让屏幕休眠(Android 壳; macOS 壳忽略未知 cmd)
+const msState = on => { try{ window.HGAndroid && HGAndroid.mediaState && HGAndroid.mediaState(!!on); }catch(_){} };   // 告诉电视壳"在放/停了"(壳据此让系统把播放/暂停/快进/上一集下一集这些媒体键发给我们)
+['pause', 'ended'].forEach(ev => document.addEventListener(ev, e => { if(e.target && e.target.tagName === 'VIDEO'){ keepScreen(false); msState(false); } }, true));
+document.addEventListener('playing', e => { if(e.target && e.target.tagName === 'VIDEO' && !e.target.dataset.pf) msState(true); }, true);   // 预加载的隐藏 video 不播, 不会走到
+// 播放中不让屏幕休眠(Android 壳; macOS 壳忽略未知 cmd)。「不用常亮了」晚 15 秒再发:
+// 连播换集是「上一集 ended/pause → 下一集 playing」只隔几百毫秒到几秒, 马上解除的话常亮标志会掉一下, 有的电视趁这个空档就弹屏保/待机。
+// 期间又起播了(keep(true)) → 作废这个"晚点关", 标志从头到尾不掉; 真停下来了 → 15 秒后照常解除, 电视该休眠照样休眠
+let keepOffT = null;
+function keepScreen(on){
+  if(keepOffT){ clearTimeout(keepOffT); keepOffT = null; }
+  if(!on){
+    keepOffT = setTimeout(() => { keepOffT = null; if(!(videoEl && !videoEl.paused && !videoEl.ended && !videoEl.error && !epDead)) keepScreenNow(false); }, 15000);   // 出错停住时 paused 可能还是 false: 也算「没在播」
+    return;
+  }
+  keepScreenNow(true);
+}
+function keepScreenNow(on){ try{ if(window.HGAndroid && HGAndroid.keepScreenOn) HGAndroid.keepScreenOn(!!on); }catch(_){} try{ window.webkit?.messageHandlers?.hg?.postMessage?.({cmd:'keep', on: !!on}); }catch(_){} }
 function isElemFull(){ return !!(document.fullscreenElement || document.webkitFullscreenElement); }
 function isCssFs(){ return !!(playerEl && playerEl.classList.contains('cssfs')); }
 function isFull(){ return isElemFull() || isCssFs(); }
@@ -508,10 +608,31 @@ window.hgBack = function(){
 window.HGFS = false;   // App 窗口现在是否全屏(由壳经 hgWindowFs 告知)
 window.hgWindowFs = on => { window.HGFS = !!on; if(on){ if(!isCssFs() && playerEl && videoEl && getComputedStyle(modal).display !== 'none') enterCssFs(false); } else if(isCssFs()) exitCssFs(false); };
 document.addEventListener('keydown', e => { if(e.key === 'Escape' && !isElemFull() && typeof hgBack === 'function' && hgBack()) e.preventDefault(); });   // 浏览器元素全屏时 Esc 由系统退, 这里不抢
+// 遥控器/手柄的媒体键(Android 壳 onKeyDown 转来, 参数是 Android 键码): 85 播放/暂停 · 126 播放 · 127 暂停 · 90 快进 10 秒 · 89 快退 10 秒 · 87 下一集 · 88 上一集
+// 没开详情页时都不动作。提示写在画面上的浮层(#pmsg): 全屏时也看得见(以前只写在下面那行 #pinfo, 全屏时被画面盖住)
+window.hgMedia = function(code){
+  try{
+    if(bgStop()) return;   // 电视壳退到后台了(按过 HOME): 遥控器媒体键不许在后台起播
+    const open = getComputedStyle(modal).display !== 'none', v = videoEl;
+    const say = t => { if(epDead) return; pmsg(t); clearTimeout(hgMedia._t); hgMedia._t = setTimeout(() => { const m = document.getElementById('pmsg'); if(m && m.textContent === t) pmsg(''); }, 1200); };   // 1.2 秒后只撤自己那条(别把新出的"解析中/播放失败"擦掉); 出错提示在时不抢它
+    if(code === 87 || code === 88){   // 下一集 / 上一集(这一集已经播了 5 秒以上 = 回到开头)
+      if(!open || !v || !curEps.length) return;
+      const nx = curEpIdx < 0 ? (code === 87 ? Number(curEps[0].index) : null) : (code === 87 ? nextIdx(curEpIdx) : (v.currentTime > 5 && !epDead ? curEpIdx : prevIdx(curEpIdx)));   // 这一集还没播过: 「下一集」= 从第一集放
+      if(nx === null){ say(code === 87 ? '已经是最后一集' : '已经是第一集'); return; }
+      if(nx === curEpIdx){ v.currentTime = 0; say('回到开头'); return; }
+      playEp(nx); return;
+    }
+    if(!open || !v) return;
+    if(code === 85){ if(v.error || epDead) retryCur(v); else if(v.paused) v.play().catch(()=>{}); else v.pause(); return; }
+    if(code === 126){ if(v.error || epDead) retryCur(v); else v.play().catch(()=>{}); return; }
+    if(code === 127 || code === 86){ v.pause(); return; }   // 停止键(遥控器有的发 127、有的发 86): 停下
+    if(code === 90 || code === 89){ if(epDead) return; v.currentTime = Math.max(0, Math.min((v.duration || 1e9) - 1, v.currentTime + (code === 90 ? 10 : -10))); say(code === 90 ? '快进 10 秒' : '快退 10 秒'); }   // 这一集没播起来时快进/快退不动(动的其实是上一集留下的画面)
+  }catch(_){}
+};
 let curEpIdx = 0, npTimer = null;
 function showNp(){   // "剧名 · 第 N 集 / 总集数": 窗口模式起播后显示 5 秒, 全屏时常显
   const n = document.getElementById('np'); if(!n) return;
-  n.textContent = (curTitle ? curTitle + ' · ' : '') + '第 ' + curEpIdx + ' 集' + (curEps.length ? ' / ' + curEps.length + ' 集' : '');
+  n.textContent = (curTitle ? curTitle + ' · ' : '') + (curEpIdx < 0 ? '' : '第 ' + curEpIdx + ' 集') + (curEps.length ? ' / ' + curEps.length + ' 集' : '');
   n.classList.remove('show'); void n.offsetWidth; n.classList.add('show');
   clearTimeout(npTimer); npTimer = setTimeout(() => n.classList.remove('show'), 5000);
 }
@@ -554,6 +675,7 @@ function toggleFull(){
 }
 // 下一集的集号: 按 idx 在 curEps 里的位置找(不假设集号从 1 连续编号); 没有下一集返回 null
 function nextIdx(i){ const p=curEps.findIndex(e=>Number(e.index)===i); return p>=0 && p+1<curEps.length ? Number(curEps[p+1].index) : null; }
+function prevIdx(i){ const p=curEps.findIndex(e=>Number(e.index)===i); return p>0 ? Number(curEps[p-1].index) : null; }   // 没有上一集返回 null
 function fmtT(sec){ sec = Math.max(0, Math.floor(sec||0)); const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s2 = sec%60; return (h? h+':'+String(m).padStart(2,'0') : m) + ':' + String(s2).padStart(2,'0'); }
 // 上次观看进度(本地库, 含已合并的云端历史): 有 → 横幅"▶ 继续播放 第 N 集" + 该集描边并滚到可见; 没有 → 不显示
 async function loadResume(sid, oseq){
@@ -574,7 +696,7 @@ function isFinished(pos, dur){ return dur > 0 && pos > 0 && pos * 2 >= dur && po
 function doJump(){
   const raw = (document.getElementById('jump')||{}).value || '', n = Number(raw);
   const maxNo = curEps.length ? Math.max(...curEps.map(e => Number(e.index))) : 0;
-  if(raw.trim() !== '' && Number.isInteger(n) && curEps.some(e => Number(e.index) === n)){ jumpMsg(''); playEp(n); return; }   // 按实际集号找: 集号不一定从 1 连续编号
+  if(raw.trim() !== '' && Number.isInteger(n) && curEps.some(e => Number(e.index) === n)){ jumpMsg(''); try{ document.getElementById('jump').value = ''; }catch(_){} playEp(n); return; }   // 跳完清空: 下次按 OK 才能重新开键盘(不自动弹键盘的电视内核上, 框里有字就只认"照旧跳")   // 按实际集号找: 集号不一定从 1 连续编号
   jumpMsg('没有第 ' + (raw.trim() || '?') + ' 集(可填 1-' + maxNo + ' 里实际存在的集号)');
   try{ document.getElementById('jump').select(); }catch(_){}
 }
@@ -592,6 +714,7 @@ let playSeq = 0;        // playEp 调用序号: await 之后发现过期就放�
 let epAbort = null;     // 每集一个 AbortController: 清掉上一集挂的 timeupdate 监听
 function dropPrefetch(){ if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; } if(!pfNext) return; try{ pfNext.el.onplay = pfNext.el.onerror = null; pfNext.el.removeAttribute('src'); pfNext.el.load(); pfNext.el.remove(); }catch(e){} pfNext = null; }
 function prefetchNext(idx){
+  if(!pfAllowed()) return;   // 这台设备上"采用预加载的下一集"出过问题(见 playEp): 不再预加载, 换集时现加载
   if(pfNext && pfNext.idx === idx && pfNext.seriesId === curId && pfNext.quality === QUALITY) return;
   dropPrefetch();
   const ep = curEps.find(e=>Number(e.index)===idx), host = document.getElementById('player'); if(!ep || !ep.vid || !host) return;
@@ -618,13 +741,13 @@ function srcIs(v, sid, vid, quality){
   try{ const sp = new URL(v.src).searchParams; return sp.get('vid') === String(vid) && sp.get('series_id') === String(sid) && sp.get('quality') === String(quality); }catch(e){ return false; }
 }
 
-async function playEp(idx, resumePos){
+async function playEp(idx, resumePos, auto){
   const p=document.getElementById('prog'); if(!p) return;
   const seq = ++playSeq, sid = curId;
   const a0 = document.activeElement, a0El = a0, fromTrigger = !!(a0 && a0.closest && a0.closest('.eps, .jumprow, #resume, #pctl'));   // a0El = 触发控件本身(起播后它是否还握着焦点)   // 必须在任何 await 之前记: 触发播放的按钮/集号随后会被重绘(壳里 TV/Mac App 起播后把焦点给 video)
   if(epAbort){ try{ epAbort.abort(); }catch(e){} } epAbort = new AbortController();
   const ac = epAbort;
-  let v=ensurePlayer(p); markEp(idx); curEpIdx = idx; showNp();
+  let v=ensurePlayer(p); markEp(idx); curEpIdx = idx; showNp(); epDead = false; epRetry = null;
   // 预加载的正好是这一集(同剧/同清晰度/没出错)且不在原生视频全屏(原生全屏绑在元素上, 换元素会退出)才采用; 否则丢弃
   const canAdopt = !!(pfNext && pfNext.idx === idx && pfNext.seriesId === sid && pfNext.quality === QUALITY && !pfNext.el.error && !(v.webkitDisplayingFullscreen));
   if(!canAdopt) dropPrefetch();
@@ -638,13 +761,16 @@ async function playEp(idx, resumePos){
     const local = ep.url_kind==='local_proxy';
     document.getElementById('pctl').innerHTML = `第${idx}集 · ${esc(ep.definition||QUALITY)}` + (u?` &nbsp;<button onclick="copyOne()" title="${local?'本机解密流地址':'CDN 直链'}">📋 复制直链${local?'(本机解密流)':''}</button>`:'')
       + ` &nbsp; <a href="${stream}" download>⬇️ 另存为</a> &nbsp; <button onclick="toggleFull()" title="全屏(连播保持全屏; 双击画面同样)">⛶ 全屏</button> &nbsp; <button onclick="epNext(${idx})">下一集 ▸</button>`;
-    let adopted = false;
+    let adopted = false, adoptedOk = false;   // adoptedOk: 采用的那个元素真的播起来了(看门狗用)
     if(pfNext && pfNext.idx === idx && pfNext.seriesId === sid && String(vid) === pfNext.vid && pfNext.quality === QUALITY && !pfNext.el.error && !(v.webkitDisplayingFullscreen)){
       const nv = adoptPrefetch(v); if(nv){ v = nv; videoEl = nv; adopted = true; }
-    }
+    } else if(pfNext) dropPrefetch();   // 预加载的那一集和这次要播的对不上(解析期间它出错了/地址变了): 别把隐藏的 <video> 留在页面里占着解码器
     // 预加载过的下一集: src 已经是这一集(精确匹配)且没出错 → 不换源, 已缓冲的数据直接可用; 否则一律换源(重试点同一集也会重新加载)
-    if(!(adopted && vid && !v.error && srcIs(v, sid, vid, QUALITY))){ v.src = stream; }
-    delete v.dataset.pf;
+    const sameSrc = !!(adopted && vid && !v.error && srcIs(v, sid, vid, QUALITY));   // 这次不换源(预加载的数据直接用)
+    if(!sameSrc){ v.src = stream; }
+    delete v.dataset.pf; epRetry = () => retryVideo(v); epPosT = resumePos > 0 ? resumePos : 0;   // 新的一集: 位置重新记(从「继续播放」的位置起算)
+    // 看门狗只认「还是采用的那条流、元素还在页面里、没报媒体错误」: 这 10 秒里用户换了清晰度/点了别的地址、或这条流自己报错(走的是出错重试那条路), 都不算「这台内核不喜欢两个 <video>」, 别冤枉着把预加载永久关掉
+    if(adopted) setTimeout(() => { if(!adoptedOk && seq === playSeq && v === videoEl && v.isConnected && !bgStop() && !v.paused && !v.error && srcIs(v, sid, vid, QUALITY)){ pfOff(true); retryVideo(v, 0); } }, 10000);   // 采用预加载的元素 10 秒还没播起来(用户自己按了暂停/退到后台的不算): 这台内核大概率不喜欢同时有两个 <video> → 先记成实锤, 这次直接换源重载
     fsKick++;   // 新的一集: 之前的全屏看门狗作废
     v.onplay = ()=>{ watchResume(v); keepScreen(true); };   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈; 播放中屏幕不休眠
     try{ v.playbackRate = RATE; }catch(_){}   // 倍速跟随记忆(切集/换元素后也要重新套上)
@@ -657,32 +783,46 @@ async function playEp(idx, resumePos){
     }catch(_){} }, 60);   // 焦点跟到 video: OK=暂停/继续, ←/→=快退快进, ↓=工具栏
     if(resumePos > 0){   // "继续播放": 跳到上次位置(离结尾不到 10 秒就不跳了, 直接从头)
       const seek = () => { if(seq !== playSeq || v !== videoEl) return; try{ if(isFinite(v.duration) && !isFinished(resumePos, v.duration)){ v.currentTime = resumePos; pmsg('第' + idx + '集 · 从 ' + fmtT(resumePos) + ' 继续'); } }catch(_){} };   // 元数据到之前用户切了集: 同一个 <video> 的 loadedmetadata 不许拿旧集的位置去跳
-      if(v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once:true, signal: ac.signal});
+      if(sameSrc && v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once:true, signal: ac.signal});   // 要换源的: 等"新"资源元数据到了再跳(以前元数据还在就立刻跳, 跳的是换源前的旧资源, 换完源回到 0 秒 —— 播放出错后按 OK 接不上位置)
     }
-    v.play().catch(err => {   // 只有"未静音自动播放被拦"才退回静音起播; AbortError(切集/暂停导致的取消)不能误处理成静音
+    if(bgStop()) pmsg('第'+idx+'集 · 已暂停: 按 OK 继续'); else v.play().catch(err => {   // 电视壳里解析地址这几百毫秒按了 HOME: 不在后台起播(事件处理/进度/弹幕照常挂上, 回到 App 按 OK 就播)   // 只有"未静音自动播放被拦"才退回静音起播; AbortError(切集/暂停导致的取消)不能误处理成静音
       if(err && err.name === 'NotAllowedError' && seq === playSeq && v === videoEl){ v.muted = true; v.play().catch(()=>{}); }
     });
-    v.onerror=()=>{ pinfo('播放失败(核心可能仍在解析, 几秒后重试或点集号)'); pmsg(''); keepScreen(false); };
-    v.onplaying=()=>{ pmsg('');
+    // 播放出错: 先自动重试一次(换源重载), 还不行才报错。报错写在画面上的浮层: 全屏时下面那行 #pinfo 被画面盖住看不见
+    let errTried = false;
+    const failFinal = why => { epDead = true; const at = Math.max(Math.floor(v.currentTime || 0), Math.floor(epPosT)); epRetry = () => playEp(idx, at, true);
+      try{ v.pause(); }catch(_){} keepScreen(false); msState(false);   // 「卡住」那种失败元素还挂着"在播"状态: 显式停掉(不然网络自己回来会在提示底下接着放), 常亮/媒体会话一起复位   // 画面上按 OK = 重新解析这一集(换了清晰度也跟得上), 从出错的位置接着放
+      pmsg('第'+idx+'集 · 播放失败: 按 OK 再试一次; 或按返回键退出全屏后重新点这一集 / 换个清晰度'); pinfo('播放失败: ' + why + '(核心可能仍在解析, 几秒后重试或点集号)'); };
+    epFail = failFinal; stallN = 0; stallMs = 0; stallT = -1; if(!stallTimer) stallTimer = setInterval(stallTick, 2000);   // 这一集交给看门狗看着(关详情/换剧时停)
+    v.onerror=()=>{ if(seq !== playSeq || v !== videoEl) return; keepScreen(false);   // 切走了的集/旧元素的报错不处理
+      const c = v.error ? v.error.code : 0, why = c === 2 ? '网络中断' : c === 3 ? '解码失败' : c === 4 ? '地址失效或格式不支持' : c ? '媒体错误 ' + c : '未知原因';
+      // 采用预加载元素后、这条流自己出错(不是单纯网络错误 code 2; 已经播起来之后出的错、换过清晰度/地址的不算): 记一笔, 两笔才关预加载
+      if(adopted && !adoptedOk && srcIs(v, sid, vid, QUALITY) && c !== 2) pfOff(false);
+      if(!errTried){ errTried = true; pmsg('第'+idx+'集 · 播放出错, 2 秒后自动重试…');
+        setTimeout(() => { if(seq !== playSeq || v !== videoEl || !v.error) return; if(bgStop()) failFinal(why); else retryVideo(v, Math.max(Math.floor(v.currentTime || 0), Math.floor(epPosT))); }, 2000); return; }   // 这 2 秒里用户按 OK 救回来了(v.error 没了)就不重载
+      failFinal(why);
+    };
+    v.onplaying=()=>{ if(seq !== playSeq || v !== videoEl) return; pmsg(''); adoptedOk = true; epDead = false; errTried = false; if(adopted) pfOK();   // 上一集/旧元素晚到的 playing 不许把这一集的"播放失败"擦掉
       if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; }
       const nx = nextIdx(idx);
       if(nx!==null){
         // 起播 4 秒后开始预加载下一集(整集 ≈9MB, 局域网瞬间; 不与当前集争带宽)
         pfTimer = setTimeout(()=>{ pfTimer = null; if(seq === playSeq && curId === sid) prefetchNext(nx); }, 4000);
-        // 用户快速拖到片尾时(4 秒还没到)也要来得及预加载; 监听挂在本集的 AbortController 上, 切集即清
-        const nearEnd = () => { if(!v.duration) return; if(v.duration - v.currentTime < 25){ v.removeEventListener('timeupdate', nearEnd); if(seq === playSeq) prefetchNext(nx); } };
-        v.addEventListener('timeupdate', nearEnd, { signal: ac.signal });
       } };
     v.onended=()=>{ if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     curVid = vid || null; if(vid) startDanmaku(vid);
     // 上报观看进度进核心本地库(电视只登录了服务器、没登红果账号也能"继续播放"); 核心在登录状态下自己同步云端; 每30秒+暂停/结束时补报
     {
-      const rep=()=>{ if(seq !== playSeq) return; if(ENGINE !== 'go' && !(acct && acct.loggedIn)) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:curTitle||'', cover:curCover||''})}`,{method:'POST'}).catch(()=>{}); };
+      const rep=()=>{ if(seq !== playSeq) return; if(!isFinite(v.duration) || v.duration <= 0) return;   // 元数据还没到(刚开始缓冲就暂停/按了 HOME): 这时报 position=0 会把上次的观看进度冲掉
+        if(ENGINE !== 'go' && !(acct && acct.loggedIn)) return; return fetch(API+`/desktop/account/progress${q({series_id:sid,ep:idx,total:curEps.length,position:Math.floor(v.currentTime||0),duration:Math.floor(v.duration||0),title:curTitle||'', cover:curCover||''})}`,{method:'POST'}).catch(()=>{}); };
       let lastRep=-1;   // timeupdate 每秒触发 ~4 次: 同一个 30 秒刻度只报一次(以前一次刻度会连发 4~10 条)。旧引擎没登红果账号时服务端只会回 502: 每次上报时再判(起播那刻账号状态可能还没回来)
-      v.ontimeupdate=()=>{ const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); } };
+      let pfDone = false;   // 用户快速拖到片尾时(4 秒还没到)也要来得及预加载。以前每次暂停恢复/拖动都新挂一个 timeupdate 监听(老内核还不认 {signal}, 切集清不掉) → 并进这一个处理函数
+      v.ontimeupdate=()=>{ if(!v.error && v.currentTime > 0) epPosT = v.currentTime;   // 报错后内核会把时间归零并补发一次 timeupdate(WebView 91 实测): 那一下不记, 不然刚记下的位置被冲成 0
+        const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); }
+        if(!pfDone && v.duration && v.duration - v.currentTime < 25){ pfDone = true; const nx = nextIdx(idx); if(nx !== null && seq === playSeq && curId === sid) prefetchNext(nx); } };
       v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
     }
-  }catch(e){ if(seq === playSeq){ pmsg(''); pinfo('错误: '+e.message); } }
+  }catch(e){ if(seq === playSeq) failStart(idx, seq, sid, String(e && e.message || e), resumePos, auto === true); }
 }
 function epNext(idx){ const nx=nextIdx(idx); if(nx!==null) playEp(nx); else pinfo('已经是最后一集'); }
 // 后端给的直链基地址是它自己看到的 127.0.0.1:端口; 页面若是从服务器(8788)打开的, 换成页面自己的 origin
@@ -722,6 +862,65 @@ async function doDownload(){
     },1500);
   }catch(e){ p.textContent='错误: '+e.message; }
 }
+// Android 壳: 退到后台(HOME/待机)就把正在放的视频暂停。壳的 onStop 也会做; 这里再来一道是因为页面从服务器下发, 没升级的旧壳也能生效
+if (/HGApp\//.test(navigator.userAgent)) document.addEventListener('visibilitychange', () => { if(document.hidden && videoEl && !videoEl.paused) videoEl.pause(); });
+// 电视壳里用遥控器在网页输入框打字: 多数内核方向键把焦点移进输入框时会自己弹键盘; 但有的内核不弹, 这时按 OK(到页面是回车)只会触发"搜索/跳集"或没反应。
+// 遥控器在输入框/下拉框里按方向键: 先让内核自己的"方向导航"走; 这一 keydown 处理完焦点还在框里(下拉框的选项也没变), 再按几何位置把焦点交给这个方向上最近的下一个可聚焦元素。
+// 为什么要兜: 实测打完字、按返回收起键盘后, 第一下 ↑ 被内核当成"结束输入"吃掉, 焦点不动(按第二下才走); 更老的电视内核没有方向导航, 进了搜索框就出不来(搜索结果也点不到)。
+// 只在电视壳里生效(网页/苹果 App/旧壳没有这个接口, 不动); 屏幕键盘开着时方向键归键盘, 也不动; 有字的文本框里 ←→ 先挪光标(光标已经在头/尾才交给方向导航)。
+(function(){
+  if(!(window.HGAndroid && HGAndroid.isImeOpen)) return;
+  function next(t, k){
+    const m = document.getElementById('modal'), inModal = !!(m && getComputedStyle(m).display !== 'none' && m.contains(t));
+    const a = t.getBoundingClientRect(), ax = a.left + a.width/2, ay = a.top + a.height/2;
+    const d = {ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0]}[k];
+    let best = null, bs = Infinity;
+    for(const el of document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')){
+      if(el === t || el.tabIndex < 0 || el.disabled || el.closest('[inert]')) continue;
+      if(inModal ? !m.contains(el) : (m && m.contains(el))) continue;   // 详情页开着: 焦点只在详情页里走; 没开: 里面的元素不算
+      const r = el.getBoundingClientRect(); if(r.width < 2 || r.height < 2) continue;   // 看不见的不算
+      const cs = getComputedStyle(el); if(cs.visibility === 'hidden' || cs.display === 'none') continue;
+      const p = d[0] ? (r.left + r.width/2 - ax) * d[0] : (r.top + r.height/2 - ay) * d[1];   // 必须在这个方向上
+      if(p <= 0) continue;
+      const s = p + (d[0] ? Math.abs(r.top + r.height/2 - ay) : Math.abs(r.left + r.width/2 - ax)) * 2;   // 这个方向上近的优先, 偏得远的靠后
+      if(s < bs){ bs = s; best = el; }
+    }
+    if(best){ try{ best.focus(); }catch(_){} }
+    return document.activeElement !== t;
+  }
+  document.addEventListener('keydown', e => {
+    const t = e.target, k = e.key;
+    if(e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if(k !== 'ArrowUp' && k !== 'ArrowDown' && k !== 'ArrowLeft' && k !== 'ArrowRight') return;
+    if(!(t && t.matches && t.matches('input, textarea, select'))) return;
+    if(t.matches('[type=checkbox],[type=radio],[type=range],[type=file],[type=button],[type=submit],[type=color],[type=hidden],[disabled]')) return;
+    let open = false; try{ open = !!HGAndroid.isImeOpen(); }catch(_){ return; }
+    if(open) return;
+    if(t.tagName !== 'SELECT' && (k === 'ArrowLeft' || k === 'ArrowRight')){
+      try{ const n = t.value.length, s0 = t.selectionStart, s1 = t.selectionEnd, edge = k === 'ArrowLeft' ? 0 : n; if(t.type === 'number' || s0 !== edge || s1 !== edge) return; }catch(_){ return; }
+    }
+    const v0 = t.value, i0 = t.selectedIndex;
+    setTimeout(() => {   // 等内核先处理: 焦点走了 / 下拉框的值变了 = 内核接了, 不插手
+      if(document.activeElement !== t || t.value !== v0 || t.selectedIndex !== i0) return;
+      next(t, k);
+    }, 0);
+  });
+})();
+// 约定: 键盘没开着时在输入框上按回车/OK = 打开键盘(搜索/跳集这两个框里已经有字了才照旧执行 —— 那是真键盘/屏幕键盘打完的);
+// 键盘开着时一切照旧(屏幕键盘上的回车照常搜索/跳集)。需要新版壳(HGAndroid.showIme); 网页/苹果 App/旧壳没有这个接口, 这段不起作用
+if (window.HGAndroid && HGAndroid.showIme) document.addEventListener('keydown', e => {
+  if(e.key !== 'Enter' && e.keyCode !== 23) return;
+  if(e.repeat) return;   // 长按 OK: 只认第一下
+  const t = e.target; if(!(t && t.matches && t.matches('input, textarea')) || t.matches('[type=checkbox],[type=radio],[type=range],[type=button],[type=submit],[type=select-one],[type=file]')) return;
+  if(e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+  let open = false; try{ open = !!HGAndroid.isImeOpen(); }catch(_){ return; }
+  if(open) return;
+  if((t.id === 'qq' || t.id === 'jump') && t.value.trim()) return;
+  e.preventDefault(); e.stopPropagation(); try{ HGAndroid.showIme(); }catch(_){}
+}, true);
+// Android 壳: 首屏渲染完把焦点放到选中的标签上。不放的话焦点在 body 上, 遥控器第一次按方向键会就近落进搜索输入框(索尼电视实测), 一上来就跟输入法纠缠
+// (不用 requestAnimationFrame 等下一帧: 画面静止时 WebView 不一定出帧, 实测冷启动好几秒后焦点还落在 body 上; 400 毫秒后再补一次, 期间用户已经按过键、焦点不在 body 上就不动)
+if (window.HGAndroid && HGAndroid.showIme) { const initTvFocus = () => { try{ if(document.activeElement === document.body){ const t = document.querySelector('.tab.on'); if(t) t.focus({preventScroll:true}); } }catch(_){} }; initTvFocus(); setTimeout(initTvFocus, 400); }
 renderSub();
 // 页面打开就在后台读一次账号状态(收藏按钮的可用态要用; 账号 tab 会再刷新)
 acctRefresh();

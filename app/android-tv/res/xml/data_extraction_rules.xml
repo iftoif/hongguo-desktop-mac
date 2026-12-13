@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 的云备份/换机迁移不再受 allowBackup=false 约束: 服务器账号密码在 shared_prefs/hg.xml 里, 明确排除 -->
+<data-extraction-rules>
+    <!-- app_webview = WebView 自己的数据目录: 页面登录时 WebView 会把账号密码另存一份在这里(http_auth.db), 页面的本地存储也在里面 → 整个不备份 -->
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="sharedpref" path="hg.xml"/>
+        <exclude domain="file" path="app_webview"/>
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="hg.xml"/>
+        <exclude domain="file" path="app_webview"/>
+    </device-transfer>
+</data-extraction-rules>

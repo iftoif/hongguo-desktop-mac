@@ -315,12 +315,15 @@ const modal=document.getElementById('modal'), box=document.getElementById('box')
 let lastOpener = null;   // 打开详情时聚焦的那张卡片/季标签: 关详情时把焦点还给它(遥控器不用从头再找)
 function closeModal(){ if(isCssFs()) exitCssFs(true);
   if(videoEl && !videoEl.paused && typeof videoEl.onpause === 'function'){ try{ videoEl.onpause(); }catch(e){} }   // 关页前把这一集的进度补报上去(以前直接作废, 最后最多 29 秒的进度丢了)
-  setInert(behindModal(), false); setInert(aroundPlayer(), false); modal.style.display='none'; playSeq++; fsKick++; openSeq++; curId = null; epDead = false; epRetry = null; epFail = null; stopStall(); curEpIdx = -1; dropPrefetch(); stopDanmaku(); keepScreen(false); msState(false); if(dmHideFn) dmHideFn();   // msState: 这里拆掉 <video> 后它不会再发 pause 事件, 不显式置停的话媒体会话一直显示"在播"
+  setInert(behindModal(), false); setInert(aroundPlayer(), false); modal.style.display='none'; playSeq++; fsKick++; openSeq++; curId = null; epDead = false; epRetry = null; epFail = null; stopStall(); curEpIdx = -1; dropPrefetch(); stopDanmaku(); keepScreen(false); msState(false); seasonList = null; nextSeasonPre = null; if(dmHideFn) dmHideFn();   // msState: 这里拆掉 <video> 后它不会再发 pause 事件, 不显式置停的话媒体会话一直显示"在播"
   if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 关页就放开解码器和缓冲(电视的硬解通道有限; 以前关了详情还一直占着)
   try{ if(lastOpener && document.contains(lastOpener) && lastOpener.offsetParent !== null) lastOpener.focus({preventScroll:true}); }catch(e){ document.activeElement && document.activeElement.blur && document.activeElement.blur(); }
   lastOpener = null; }
 modal.onclick = e => { if(e.target===modal) closeModal(); };
 let curEps=[], curId=null, curVid=null, openSeq=0;
+let seasonList = null;      // {sid, list:[{series_id,title,episode_cnt}]} 当前剧的季列表(loadSeasons 顺带存), 跨季连播靠它找"下一季"; 关详情清空
+let nextSeasonPre = null;   // {sid, r} 本季最后一集起播时预取的下一季 /episodes, 切过去时不用再等
+let seasonSwitching = false;   // 防重入: ended + 媒体键 + 按钮同时来只切一次
 async function openSeries(sid, title){
   const oseq=++openSeq;   // 快速连点两部剧: 旧剧的 /episodes 响应晚到时丢弃, 否则面板显示 A 的集数却是 B 的 id
   if(isCssFs()) exitCssFs(true);   // 全屏中换剧(遥控器焦点曾能跑到后面): 先退全屏, 否则 body.hgfs/窗口全屏卡住
@@ -329,12 +332,21 @@ async function openSeries(sid, title){
   keepScreen(false); msState(false); epFail = null; stopStall(); if(dmHideFn) dmHideFn();
   if(!(document.activeElement && modal.contains(document.activeElement))) lastOpener = document.activeElement;   // 记住是谁打开的(详情里的季标签不算)
   curEpIdx = -1;   // 换了剧: 还没播过(-1)。以前留着上一部剧的集号, 还没起播就按遥控器「下一集」会跳进新剧的中间
-  curId=sid; curTitle=title||''; curCover=''; stopDanmaku(); playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; setInert(aroundPlayer(), false); modal.style.display='flex'; setInert(behindModal(), true); box.innerHTML='<span class="close" onclick="closeModal()">×</span>加载中...';
+  curId=sid; curTitle=title||''; curCover=''; stopDanmaku(); nextSeasonPre = null; playSeq++; fsKick++; dropPrefetch(); videoEl=null; playerEl=null; setInert(aroundPlayer(), false); modal.style.display='flex'; setInert(behindModal(), true); box.innerHTML='<span class="close" onclick="closeModal()">×</span>加载中...';
   try{
     const r = await get('/episodes',{series_id:sid});
     if(oseq!==openSeq || curId!==sid) return;
+    renderDetail(r, oseq, false);
+  }catch(e){ detailError(oseq, sid, e); }
+}
+function detailError(oseq, sid, e){ if(oseq!==openSeq || curId!==sid) return; box.innerHTML='<span class="close" onclick="closeModal()">×</span>错误: '+esc(e.message); const x = box.querySelector('.close'); if(x){ if(!x.hasAttribute('tabindex')) x.setAttribute('tabindex','-1'); x.focus(); } }   // 补 tabindex 的观察器是异步的: 这里要先补才能聚焦
+// 详情面板(标题/选季/集号/工具栏/播放器/评论/推荐)。keepPlayer = 跨季连播: 旧 #prog(里面的 <video>) 原样挪进新详情, 节点不重建 → 全屏和容器状态都保持
+function renderDetail(r, oseq, keepPlayer){
+  const sid = curId;
+  try{
     if(r.engine) ENGINE = r.engine;   // /engine 可能比 /episodes 晚到(冷启动第一次开详情): 以这次响应为准, 否则整次漏掉选季/推荐
     curEps = r.episodes; const m=r.meta; curCover = (m && (m.cover||m.cover_url)) || '';
+    const oldProg = keepPlayer ? document.getElementById('prog') : null, keepIt = !!(oldProg && oldProg.querySelector('#player'));
     box.innerHTML = `<span class="close" onclick="closeModal()">×</span>
       <h2 style="margin:0 0 6px">${esc(m.title)} <button class="fav" id="favb" onclick="acctFav(this)" title="${acct&&acct.loggedIn?'收藏同步到手机红果账号':'需先登录'}" ${acct&&acct.loggedIn?'':'disabled style="opacity:.5"'}>♥ 收藏</button></h2>
       <div class="m" style="color:#999">${esc(m.status)} · ${esc(m.episode_cnt)}集 · ${(Number(m.play_cnt)||0)/10000|0}万播放 · ${esc((m.category||[]).join('/'))}</div>
@@ -363,6 +375,7 @@ async function openSeries(sid, title){
       <div class="eps">${curEps.map(e=>{ const i=Number(e.index); return `<div class="ep" id="ep${i}" onclick="playEp(${i})" title="${esc(String(e.title||'').slice(0,20))}">${i}</div>`; }).join('')}</div>
       <div id="cmts"></div>
       <h3 style="margin:14px 0 4px;color:#ff6b35">相关推荐</h3><div class="rel" id="rel"><span style="color:#666">加载中…</span></div>`;
+    if(keepIt){ const ph = document.getElementById('prog'); if(ph && ph !== oldProg) ph.replaceWith(oldProg); }   // 同一个任务里挪回去: 元素全屏/CSS 全屏都不丢(和 watchResume 里重插 <video> 同一个道理)
     loadResume(sid, oseq);   // 上次看到第几集 → 横幅"继续播放" + 集号描边
     setTimeout(() => { if(oseq === openSeq && (document.activeElement === document.body || !modal.contains(document.activeElement))) (document.querySelector('#resume button') || document.querySelector('.ep.seen') || document.querySelector('.eps .ep') || box.querySelector('.close'))?.focus({preventScroll:true}); }, 350);   // 遥控器: 焦点直接落到详情里
     const relP = ENGINE === 'go' ? get('/related', {series_id: sid}).catch(() => null) : Promise.resolve(null);   // 选季 + 相关推荐共用一次 /related(以前打两次, 核心每次都去上游拉季列表)
@@ -453,6 +466,7 @@ async function loadSeasons(sid, oseq, relP){
   try{ r = await (relP || get('/related', {series_id: sid})); }catch(e){ return; }
   if(oseq !== openSeq || curId !== sid || !document.getElementById('seasons')) return;   // 期间换剧/关面板
   const ss = (r && r.seasons || []).filter(x => x && x.series_id);
+  seasonList = {sid: String(sid), list: ss};   // 跨季连播靠它找"下一季": 顺序就是选季条的顺序(上游按季数给)
   if(ss.length < 2){ host.innerHTML = ''; return; }
   let pre = ss[0].title || '';
   for(const x of ss){ let i = 0; while(i < pre.length && i < (x.title||'').length && pre[i] === x.title[i]) i++; pre = pre.slice(0, i); }   // 公共前缀
@@ -618,7 +632,7 @@ window.hgMedia = function(code){
     if(code === 87 || code === 88){   // 下一集 / 上一集(这一集已经播了 5 秒以上 = 回到开头)
       if(!open || !v || !curEps.length) return;
       const nx = curEpIdx < 0 ? (code === 87 ? Number(curEps[0].index) : null) : (code === 87 ? nextIdx(curEpIdx) : (v.currentTime > 5 && !epDead ? curEpIdx : prevIdx(curEpIdx)));   // 这一集还没播过: 「下一集」= 从第一集放
-      if(nx === null){ say(code === 87 ? '已经是最后一集' : '已经是第一集'); return; }
+      if(nx === null){ if(code === 87 && nextSeason(curId)){ playNextSeason(); return; } say(code === 87 ? '已经是最后一集' : '已经是第一集'); return; }   // 本季最后一集按"下一集": 接下一季
       if(nx === curEpIdx){ v.currentTime = 0; say('回到开头'); return; }
       playEp(nx); return;
     }
@@ -808,8 +822,8 @@ async function playEp(idx, resumePos, auto){
       if(nx!==null){
         // 起播 4 秒后开始预加载下一集(整集 ≈9MB, 局域网瞬间; 不与当前集争带宽)
         pfTimer = setTimeout(()=>{ pfTimer = null; if(seq === playSeq && curId === sid) prefetchNext(nx); }, 4000);
-      } };
-    v.onended=()=>{ if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
+      } else preNextSeason(sid); };   // 本季最后一集: 先把下一季的分集拉下来
+    v.onended=()=>{ if(seq === playSeq){ const nx = nextIdx(idx); if(nx!==null) playEp(nx); else playNextSeason(); } };
     curVid = vid || null; if(vid) startDanmaku(vid);
     // 上报观看进度进核心本地库(电视只登录了服务器、没登红果账号也能"继续播放"); 核心在登录状态下自己同步云端; 每30秒+暂停/结束时补报
     {
@@ -820,11 +834,47 @@ async function playEp(idx, resumePos, auto){
       v.ontimeupdate=()=>{ if(!v.error && v.currentTime > 0) epPosT = v.currentTime;   // 报错后内核会把时间归零并补发一次 timeupdate(WebView 91 实测): 那一下不记, 不然刚记下的位置被冲成 0
         const s=Math.floor(v.currentTime); if(s%30===0 && s!==lastRep){ lastRep=s; rep(); }
         if(!pfDone && v.duration && v.duration - v.currentTime < 25){ pfDone = true; const nx = nextIdx(idx); if(nx !== null && seq === playSeq && curId === sid) prefetchNext(nx); } };
-      v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq && nextIdx(idx)!==null) playEp(nextIdx(idx)); };
+      v.onpause=rep; v.onended=()=>{ rep(); if(seq === playSeq){ const nx = nextIdx(idx); if(nx!==null) playEp(nx); else playNextSeason(); } };   // 本季最后一集播完: 接下一季第 1 集(没有下一季就停)
     }
   }catch(e){ if(seq === playSeq) failStart(idx, seq, sid, String(e && e.message || e), resumePos, auto === true); }
 }
-function epNext(idx){ const nx=nextIdx(idx); if(nx!==null) playEp(nx); else pinfo('已经是最后一集'); }
+function epNext(idx){ const nx=nextIdx(idx); if(nx!==null){ playEp(nx); return; } if(nextSeason(curId)) playNextSeason(); else pinfo('已经是最后一集'); }   // 本季最后一集再按"下一集": 接下一季第 1 集
+// ---- 跨季连播: 本季最后一集播完(或按「下一集」/媒体键 87)自动接「选季」里的下一季第 1 集, 一季接一季; 没有下一季就停 ----
+function nextSeasons(sid){   // 当前季之后所有"有分集"的季(跳过 0 集的, 如只有书没有剧的"前传"), 按选季条顺序; 当前季不在列表里 → []
+  const c = seasonList; if(!c || c.sid !== String(sid)) return [];
+  const i = c.list.findIndex(x => String(x.series_id) === String(sid));
+  if(i < 0) return [];
+  return c.list.slice(i + 1).filter(x => x.series_id && Number(x.episode_cnt) !== 0);
+}
+function nextSeason(sid){ const a = nextSeasons(sid); return a.length ? a[0] : null; }
+function preNextSeason(sid){   // 本季最后一集: 提前把下一季的分集拉下来(只拉分集, 不预载视频: 跨季的第一条流本来就要现解)
+  const nx = nextSeason(sid); if(!nx || (nextSeasonPre && nextSeasonPre.sid === String(nx.series_id))) return;
+  get('/episodes', {series_id: nx.series_id}).then(r => { if(r && r.episodes && r.episodes.length) nextSeasonPre = {sid: String(nx.series_id), r}; }).catch(() => {});
+}
+async function playNextSeason(){   // 返回 true = 已经切到下一季第 1 集。任何一步失败都停在当前这季(详情不动), 只在画面上写一行原因
+  const sid = curId, cands = nextSeasons(sid); if(!sid || !cands.length || seasonSwitching) return false;
+  seasonSwitching = true; const oseq = openSeq;
+  try{
+    for(const nx of cands.slice(0, 3)){   // 最多试三季: 某一季拉不到分集就试再下一季
+      if(curId !== sid || oseq !== openSeq) return false;   // 期间用户关了面板/换了剧
+      pmsg('本季播完 · 接《' + (nx.title || '下一季') + '》…');
+      let r = null;
+      try{ r = (nextSeasonPre && nextSeasonPre.sid === String(nx.series_id)) ? nextSeasonPre.r : await get('/episodes', {series_id: nx.series_id}); }catch(_){ r = null; }
+      if(curId !== sid || oseq !== openSeq) return false;
+      if(!(r && r.episodes && r.episodes.length)) continue;   // 这一季其实没有分集(列表里的集数不准): 试下一季
+      curId = String(nx.series_id); curTitle = nx.title || (r.meta && r.meta.title) || curTitle; curEpIdx = -1; nextSeasonPre = null;
+      if(videoEl && !videoEl.paused && typeof videoEl.onpause === 'function'){ try{ videoEl.onpause(); }catch(_){} }   // 换季前补报这一集的进度
+      try{ videoEl && videoEl.pause(); }catch(_){}   // 重画详情的那一下 <video> 会短暂脱离文档: 先停, 新一集由 playEp 起播
+      dropPrefetch(); stopDanmaku(); stopStall(); epFail = null; epDead = false; epRetry = null; if(dmHideFn) dmHideFn();
+      renderDetail(r, oseq, true);   // <video> 节点不动 → 全屏/倍速/弹幕设置都保持
+      if(isFull()) setInert(aroundPlayer(), true);   // 新画的详情区块默认不带 inert: 全屏时照旧挡住遥控器焦点
+      playEp(Number(curEps[0].index), 0, true);
+      return true;
+    }
+    if(curId === sid) pmsg('已经是最后一季了'); setTimeout(() => { const m = document.getElementById('pmsg'); if(m && m.textContent === '已经是最后一季了') pmsg(''); }, 2500);
+    return false;
+  }finally{ seasonSwitching = false; }
+}
 // 后端给的直链基地址是它自己看到的 127.0.0.1:端口; 页面若是从服务器(8788)打开的, 换成页面自己的 origin
 function absUrl(u){ try{ const x=new URL(u, location.href); if((x.hostname==='127.0.0.1'||x.hostname==='localhost') && location.origin!==x.origin) return location.origin + x.pathname + x.search; return x.href; }catch(e){ return u; } }
 async function copyOne(){

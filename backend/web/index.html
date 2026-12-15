@@ -339,7 +339,18 @@ async function openSeries(sid, title){
     renderDetail(r, oseq, false);
   }catch(e){ detailError(oseq, sid, e); }
 }
-function detailError(oseq, sid, e){ if(oseq!==openSeq || curId!==sid) return; box.innerHTML='<span class="close" onclick="closeModal()">×</span>错误: '+esc(e.message); const x = box.querySelector('.close'); if(x){ if(!x.hasAttribute('tabindex')) x.setAttribute('tabindex','-1'); x.focus(); } }   // 补 tabindex 的观察器是异步的: 这里要先补才能聚焦
+function detailError(oseq, sid, e){ if(oseq!==openSeq || curId!==sid) return; box.innerHTML = coreErrText(e && e.message, sid); const x = box.querySelector('.close'); if(x){ if(!x.hasAttribute('tabindex')) x.setAttribute('tabindex','-1'); x.focus(); } }   // 补 tabindex 的观察器是异步的: 这里要先补才能聚焦
+function coreErrText(msg, sid){   // 详情打不开时把核心的报错翻译成人话; 原文留在小字里方便排障。sid 有值才给「重试」(跨季切换里的失败不走这里)
+  const m = String(msg || ''); let why = '';
+  if(/上游响应为空/.test(m)) why = '红果接口暂时返回空内容——是红果那边的接口变更或风控，同一时间所有用户都这样，不是这台电视或服务器的问题；一般几小时内恢复，稍后再试。';
+  else if(/上游 HTTP 5\d\d/.test(m)) why = '红果接口暂时不可用（上游 5xx），稍后再试。';
+  else if(/context deadline|timeout|超时/i.test(m)) why = '连接红果接口超时，检查网络后再试。';
+  else if(/分集目录不完整/.test(m)) why = '分集目录没拉完整，稍后重试。';
+  const retry = sid ? ' <button style="margin-left:14px" onclick="openSeries(curId, curTitle)">重试</button>' : '';
+  return '<span class="close" onclick="closeModal()">×</span><div style="color:#ff6b35;font-size:20px;margin:4px 0 10px">这部剧暂时打不开'+retry+'</div>'
+    + (why ? '<div style="color:#ddd;line-height:1.7;max-width:760px">'+why+'</div>' : '')
+    + '<div style="color:#777;font-size:12px;margin-top:12px;word-break:break-all">'+esc(m)+'</div>';
+}
 // 详情面板(标题/选季/集号/工具栏/播放器/评论/推荐)。keepPlayer = 跨季连播: 旧 #prog(里面的 <video>) 原样挪进新详情, 节点不重建 → 全屏和容器状态都保持
 function renderDetail(r, oseq, keepPlayer){
   const sid = curId;
@@ -395,7 +406,7 @@ function renderDetail(r, oseq, keepPlayer){
       ? 'Go 引擎: 播放/直链是本机解密后的可播 MP4 流(可粘到 IDM/迅雷 保存); 弹幕/评论/相关推荐来自红果。点集号可单集操作。'
       : '复制的直链(/stream)粘到 IDM/迅雷 可保存为 MP4。点集号可单集操作。';
     loadRelated(sid, relP, oseq); loadComments(sid);
-  }catch(e){ if(oseq!==openSeq || curId!==sid) return; box.innerHTML='<span class="close" onclick="closeModal()">×</span>错误: '+esc(e.message); const x = box.querySelector('.close'); if(x){ if(!x.hasAttribute('tabindex')) x.setAttribute('tabindex','-1'); x.focus(); } }   // 补 tabindex 的观察器是异步的: 这里要先补才能聚焦
+  }catch(e){ detailError(oseq, sid, e); }   // 补 tabindex 的观察器是异步的: 这里要先补才能聚焦
 }
 let lastUrl=''; let curTitle=''; let curCover='';
 async function copyText(t){ try{ await navigator.clipboard.writeText(t); return true; }catch(e){ return false; } }

@@ -1,0 +1,46 @@
+diff --git a/core/cmd/hongguotv/passport_client.go b/core/cmd/hongguotv/passport_client.go
+index aadfb19..9180f45 100644
+--- a/core/cmd/hongguotv/passport_client.go
++++ b/core/cmd/hongguotv/passport_client.go
+@@ -100,6 +100,41 @@ func (c *passportClient) requestWithSignatureHeaders(ctx context.Context, path,
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	payload, err := c.sendSigned(ctx, path, method, raw, h, body, contentType, extraHeaders)
++	if errors.Is(err, errPassportEmptyResponse) && method == http.MethodPost && path == seriesDetailPreloadPath {
++		// fusion: preload 又对所有身份回 200 空 body(2026-12-15 晚, 上游 issue #336/#339/#341), 同族 multi_video_detail/v1/ 仍回完整目录——
++		// 它嫌 biz_param.source 是字符串(400 InvalidRequest), 去掉后按同一套 V5 签名重发一次; 调用方(SeriesDetail/Engagement/libraryMetadata)不用改。
++		if altBody, ok := dropBizParamSource(body); ok {
++			if altRaw, altH, sErr := signSeriesDetailPreload(q, altBody, time.Now().UnixMilli()); sErr == nil {
++				if alt, aErr := c.sendSigned(ctx, seriesDetailV1Path, method, altRaw, altH, altBody, contentType, extraHeaders); aErr == nil {
++					if os.Getenv("HONGGUO_DEBUG_HTTP") != "" {
++						log.Printf("[hg-http] preload 空 body → 已回退 %s", seriesDetailV1Path)
++					}
++					return alt, nil
++				}
++			}
++		}
++	}
++	return payload, err
++}
++
++const seriesDetailV1Path = "/novel/player/multi_video_detail/v1/"
++
++func dropBizParamSource(body []byte) ([]byte, bool) {
++	var v map[string]any
++	if json.Unmarshal(body, &v) != nil {
++		return nil, false
++	}
++	bp, ok := v["biz_param"].(map[string]any)
++	if !ok {
++		return nil, false
++	}
++	delete(bp, "source")
++	out, err := json.Marshal(v)
++	return out, err == nil
++}
++
++func (c *passportClient) sendSigned(ctx context.Context, path, method, raw string, h http.Header, body []byte, contentType string, extraHeaders http.Header) (map[string]any, error) {
+ 	r, err := http.NewRequestWithContext(ctx, method, c.base+path+"?"+raw, bytes.NewReader(body))
+ 	if err != nil {
+ 		return nil, errors.New("账号请求地址无效")

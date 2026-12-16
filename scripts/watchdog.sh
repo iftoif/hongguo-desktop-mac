@@ -1,5 +1,5 @@
 #!/bin/bash
-# 红果核心看门狗(fusion)——在服务器上由 hongguo-watchdog.timer 每 5 分钟跑一次, 日志/状态在 /opt/hongguo/data/watchdog/。
+# 红果核心看门狗(fusion)——在服务器上由 hongguo-watchdog.timer 每 10 分钟跑一次(Aaron 2026-12-16 定的: 10–15 分钟, 兼顾发现速度和身份额度消耗), 日志/状态在 /opt/hongguo/data/watchdog/。
 #
 # 判定: 生产核心(127.0.0.1:8797) 活着 + 能取详情(≥100 集) + 能取播放源(play/info ok) = 健康, 静默退出。
 # 任一项失败 → 用同一个二进制在 8799 起一个"旁路实例"(只带 playback-profile 副本, 不带账号)做同一组探测:

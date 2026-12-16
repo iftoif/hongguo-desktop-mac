@@ -1,11 +1,11 @@
 [Unit]
-Description=Run hongguo core watchdog every 5 minutes
+Description=Run hongguo core watchdog every 10 minutes
 
 [Timer]
 OnBootSec=3min
-OnUnitActiveSec=5min
-AccuracySec=15s
-RandomizedDelaySec=20s
+OnUnitActiveSec=10min
+AccuracySec=30s
+RandomizedDelaySec=30s
 Persistent=false
 Unit=hongguo-watchdog.service
 

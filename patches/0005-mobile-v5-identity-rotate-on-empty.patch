@@ -1,0 +1,99 @@
+diff --git a/core/cmd/hongguotv/minireel_mobile_v5.go b/core/cmd/hongguotv/minireel_mobile_v5.go
+index fa842ff..c8d7d1c 100644
+--- a/core/cmd/hongguotv/minireel_mobile_v5.go
++++ b/core/cmd/hongguotv/minireel_mobile_v5.go
+@@ -10,6 +10,8 @@ import (
+ 	"net/http"
+ 	"net/url"
+ 	"strings"
++	"sync"
++	"sync/atomic"
+ 	"time"
+ )
+ 
+@@ -37,6 +39,36 @@ type miniReelMobileV5Source struct {
+ 	alternateEndpoint string
+ 	identity          *miniReelPlaybackDeviceCache
+ 	client            *http.Client
++
++	// fusion(0005): 这把身份连续成功了多少次。只有"证明过自己"的身份回空才换身份——上游把 200 空 body 也当"这个 vid 对这把身份不可见"的
++	// 领域语义(见 v7.7 测试), 遇到错 vid 就换身份会白注册; 而 2026-12-16 实测同一身份约 58 次成功后必空、新进程立刻就通, 是被风控盯上了。
++	provenMu        sync.Mutex
++	proven          miniReelDevice
++	provenSuccesses int
++}
++
++const miniReelV5FlaggableSuccesses = 20
++
++func (s *miniReelMobileV5Source) noteSuccess(d miniReelDevice) {
++	s.provenMu.Lock()
++	defer s.provenMu.Unlock()
++	if d == s.proven {
++		s.provenSuccesses++
++		return
++	}
++	s.proven, s.provenSuccesses = d, 1
++}
++
++func (s *miniReelMobileV5Source) flaggable(d miniReelDevice) bool {
++	s.provenMu.Lock()
++	defer s.provenMu.Unlock()
++	return d == s.proven && s.provenSuccesses >= miniReelV5FlaggableSuccesses
++}
++
++func (s *miniReelMobileV5Source) resetProven() {
++	s.provenMu.Lock()
++	defer s.provenMu.Unlock()
++	s.provenSuccesses = 0
+ }
+ 
+ // Independent anonymous session, never an account or legacy one-shot identity.
+@@ -63,6 +95,7 @@ func (s *miniReelMobileV5Source) options(ctx context.Context, vid, codecMode, co
+ 	}
+ 	options, e := s.request(ctx, s.endpoint, vid, codecMode, contentType, d)
+ 	if e == nil {
++		s.noteSuccess(d)
+ 		return options, nil
+ 	}
+ 	// v7.7 treats an HTTP 200 empty body as a domain-specific failure. Retry
+@@ -82,12 +115,40 @@ func (s *miniReelMobileV5Source) options(ctx context.Context, vid, codecMode, co
+ 			}
+ 		}
+ 	}
++	// fusion(0005): 证明过自己的身份两台主机都回空、video_tab 也救不回 → 被上游盯上了, 换一把身份用同一请求再试一次。
++	// 冷却期内(10 分钟)最多每 5 秒绕过冷却强注一次, 否则连播/预取一上来就又卡 10 分钟。
++	if errors.Is(e, errMiniReelVideoModelEmpty) && !miniReelV5EmptyBackoff(e) && s.flaggable(d) {
++		s.resetProven()
++		var d2 miniReelDevice
++		var rErr error
++		if d2, rErr = s.identity.refreshAfterEmpty(ctx, d); rErr != nil && errors.Is(rErr, errMiniReelIdentityRefreshCoolingDown) && miniReelV5BypassAllowed() {
++			d2, rErr = s.identity.register()
++		}
++		if rErr == nil && d2 != d {
++			if options, e2 := s.request(ctx, s.endpoint, vid, codecMode, contentType, d2); e2 == nil {
++				s.identity.adopt(d2)
++				s.noteSuccess(d2)
++				return options, nil
++			}
++		}
++	}
+ 	if ctx.Err() != nil {
+ 		return nil, ctx.Err()
+ 	}
+ 	return nil, e
+ }
+ 
++var miniReelV5BypassAt atomic.Int64
++
++func miniReelV5BypassAllowed() bool {
++	now := time.Now().Unix()
++	last := miniReelV5BypassAt.Load()
++	if now-last < 5 {
++		return false
++	}
++	return miniReelV5BypassAt.CompareAndSwap(last, now)
++}
++
+ func (s *miniReelMobileV5Source) request(ctx context.Context, endpoint, vid, codecMode, contentType string, d miniReelDevice) (options []miniReelOption, err error) {
+ 	started := time.Now()
+ 	diag := playbackPreparationDiagnostic{Stage: "multi_video_model", Code: "VIDEO_MODEL_SIGN"}

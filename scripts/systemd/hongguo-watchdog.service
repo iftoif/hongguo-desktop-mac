@@ -1,0 +1,12 @@
+[Unit]
+Description=hongguo core watchdog (probe detail+play, self-heal restart when a fresh side instance passes)
+Documentation=file:///opt/hongguo/scripts/watchdog.sh
+After=hongguo-core.service
+
+[Service]
+Type=oneshot
+User=aaron
+ExecStart=/bin/bash /opt/hongguo/scripts/watchdog.sh
+TimeoutStartSec=240
+# 看门狗自己永远不算 failed(避免 production-check 级联), 问题看 /opt/hongguo/data/watchdog/watchdog.log
+SuccessExitStatus=0 1 2

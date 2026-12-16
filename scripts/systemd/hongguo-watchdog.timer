@@ -1,0 +1,13 @@
+[Unit]
+Description=Run hongguo core watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=15s
+RandomizedDelaySec=20s
+Persistent=false
+Unit=hongguo-watchdog.service
+
+[Install]
+WantedBy=timers.target

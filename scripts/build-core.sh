@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="912f7e8ac650281a8c1730dceea21409e0c90199"   # 2026-12-04 v0.2.187 + 上游 #114: 详情 preload 请求改 V5 签名(分集目录空 body 的根因修复)
+PINNED_COMMIT="784de9771ab9ef41b86861bd674dc86e20b1f1a1"   # 2026-12-19 v0.2.190: 详情三级回退(preload→video_detail→player batch API)+播放 native profile 2026.12.18.1; 替代我们的 0004(已退役)
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"

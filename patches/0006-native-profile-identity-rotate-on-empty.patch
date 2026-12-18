@@ -1,0 +1,96 @@
+diff --git a/core/cmd/hongguotv/playback_profile.go b/core/cmd/hongguotv/playback_profile.go
+index 9b981dd..1ab3576 100644
+--- a/core/cmd/hongguotv/playback_profile.go
++++ b/core/cmd/hongguotv/playback_profile.go
+@@ -28,6 +28,34 @@ type nativeProfileRuntime struct {
+ 	process  playbackprofile.Process
+ 	client   *http.Client
+ 	cancel   context.CancelFunc
++
++	// fusion(0006): 与补丁 0005 同一套思路——native 这条源(0.2.190 起是取源主路径)也一把匿名身份用到底, 红果风控在同一身份
++	// 连续成功几十次后回 200 空 body(2026-12-19 实测: 服务器连打第 27 次必空), 而序列里的后续源救不回来。只有"成功过"的身份回空才换。
++	provenMu        sync.Mutex
++	proven          miniReelDevice
++	provenSuccesses int
++}
++
++func (r *nativeProfileRuntime) noteSuccess(d miniReelDevice) {
++	r.provenMu.Lock()
++	defer r.provenMu.Unlock()
++	if d == r.proven {
++		r.provenSuccesses++
++		return
++	}
++	r.proven, r.provenSuccesses = d, 1
++}
++
++func (r *nativeProfileRuntime) flaggable(d miniReelDevice) bool {
++	r.provenMu.Lock()
++	defer r.provenMu.Unlock()
++	return d == r.proven && r.provenSuccesses >= 1
++}
++
++func (r *nativeProfileRuntime) resetProven() {
++	r.provenMu.Lock()
++	defer r.provenMu.Unlock()
++	r.provenSuccesses = 0
+ }
+ 
+ func loadNativeProfile(ctx context.Context, b []byte, _ string) (jsupdate.Runtime, error) {
+@@ -201,6 +229,40 @@ func (r *nativeProfileRuntime) Resolve(ctx context.Context, in resolverwire.Requ
+ 		}
+ 		return nil, &jsresolver.Error{Code: "DEVICE_REGISTER_FAILED", Stage: "device_register"}
+ 	}
++	out, e := r.attempt(ctx, in, d)
++	if e == nil {
++		r.noteSuccess(d)
++		return out, nil
++	}
++	if ctx.Err() != nil {
++		return nil, ctx.Err()
++	}
++	// fusion(0006): 两张 tab + model 都空且这把身份成功过 → 被风控盯上了, 换一把身份用同一请求再试一次。
++	// 冷却期内(10 分钟)最多每 5 秒绕过冷却强注一次(复用 0005 的节流), 成功才 adopt。
++	var up *jsresolver.Error
++	if errors.As(e, &up) && up.Code == "VIDEO_MODEL_EMPTY" && r.flaggable(d) {
++		r.resetProven()
++		var d2 miniReelDevice
++		var rErr error
++		if d2, rErr = r.identity.refreshAfterEmpty(ctx, d); rErr != nil && errors.Is(rErr, errMiniReelIdentityRefreshCoolingDown) && miniReelV5BypassAllowed() {
++			d2, rErr = r.identity.register()
++		}
++		if rErr == nil && d2 != d {
++			if out2, e2 := r.attempt(ctx, in, d2); e2 == nil {
++				r.identity.adopt(d2)
++				r.noteSuccess(d2)
++				return out2, nil
++			}
++		}
++		if ctx.Err() != nil {
++			return nil, ctx.Err()
++		}
++	}
++	return nil, e
++}
++
++// attempt 用给定身份按既定顺序试: 先 video_tab(各主机), 再 model; 业务错误/限流直接返回, 空 body 继续往下。
++func (r *nativeProfileRuntime) attempt(ctx context.Context, in resolverwire.Request, d miniReelDevice) ([]resolverwire.Option, error) {
+ 	// Keep video_tab first. The JSON chooses existing hosts, not executable control flow.
+ 	for _, h := range r.profile.V5.Gates.Tab.Hosts {
+ 		out, e := r.request(ctx, in, d, true, h)
+@@ -215,14 +277,7 @@ func (r *nativeProfileRuntime) Resolve(ctx context.Context, in resolverwire.Requ
+ 			return nil, e
+ 		}
+ 	}
+-	out, e := r.request(ctx, in, d, false, "")
+-	if e == nil {
+-		return out, nil
+-	}
+-	if ctx.Err() != nil {
+-		return nil, ctx.Err()
+-	}
+-	return nil, e
++	return r.request(ctx, in, d, false, "")
+ }
+ 
+ // Automatic native profile updates are independent of the optional JS preference.

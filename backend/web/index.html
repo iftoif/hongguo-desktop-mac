@@ -409,6 +409,8 @@ function feedCheckActive(){
   requestAnimationFrame(run); clearTimeout(feedCheckTimer); feedCheckTimer = setTimeout(run, 250);   // rAF 在不出帧的内核里也可能不跑, 250ms 后兜底
 }
 fscroll.addEventListener('scroll', () => { if(view === 'feed') feedCheckActive(); }, {passive: true});
+// 兜底: 非当前页的 video 只要一开播就按停(play() 的 promise 可能晚于切页才生效, 上面的 pause 拦不住这种)
+['play', 'playing'].forEach(ev => fscroll.addEventListener(ev, e => { const v = e.target; if(v.tagName === 'VIDEO' && !(feedActive && feedActive.contains(v))){ try{ v.pause(); }catch(_){} } }, true));
 function feedPages(){ return [...fscroll.querySelectorAll('.fpage')]; }
 async function feedPrepare(sec){   // 取首集 vid 并挂 src(不播放); 返回是否就绪
   const v = sec.querySelector('video');
@@ -423,8 +425,11 @@ async function feedPrepare(sec){   // 取首集 vid 并挂 src(不播放); 返�
   return true;
 }
 async function feedActivate(sec){
+  if(!sec || !sec.classList || !sec.classList.contains('fpage')) return;
   if(feedActive === sec) return;
+  // 第一步: 其他页全部暂停(上一部的声音不能叠在新一部上)。±1 页保留 src/缓冲以便回切快, 更远的再释放解码器
   const pages = feedPages(), i = pages.indexOf(sec);
+  pages.forEach(p => { if(p !== sec){ const x = p.querySelector('video'); if(x){ try{ x.pause(); }catch(_){} } } });
   feedActive = sec;
   pages.forEach((p, j) => { if(Math.abs(j - i) > 1) feedRelease(p); });   // 只留当前 ± 1 页的解码器/缓冲(电视硬解通道有限)
   const v = sec.querySelector('video');

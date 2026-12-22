@@ -352,7 +352,7 @@ function cards(list){
 // 匿名身份, 推荐不随账号变化; 会话由红果服务端维持, 同一 cursor 重放只拿同一页。「换一批」= 重新建会话 + 保留已看去重。
 const FEED_CH = [['recommend','推荐'],['motion','漫剧'],['live','真人剧']];
 const feedEl = document.getElementById('feed'), fch = document.getElementById('fch'), fscroll = document.getElementById('fscroll');
-let feedCh = localStorage.hqfch || 'recommend', feedCursor = '', feedMore = true, feedLoading = false, feedSeq = 0, feedActive = null, feedSound = false;
+let feedCh = localStorage.hqfch || 'recommend', feedCursor = '', feedMore = true, feedLoading = false, feedSeq = 0, feedActive = null, feedSound = localStorage.hqfsound === '1';   // 记住开过声: 下次打开新页直接有声
 let feedSeen = new Set();
 try{ (JSON.parse(localStorage.hqfeedseen||'[]')).forEach(x => feedSeen.add(x)); }catch(_){}
 function feedSeenAdd(id){ feedSeen.add(id); try{ localStorage.hqfeedseen = JSON.stringify([...feedSeen].slice(-400)); }catch(_){} }
@@ -371,7 +371,8 @@ function feedPage(it){
   sec.querySelector('[data-a=play]').onclick = () => openSeries(it.series_id, it.title);
   sec.querySelector('[data-a=skip]').onclick = () => feedGo(1);
   const fb = sec.querySelector('[data-a=fav]'); fb.onclick = () => feedFav(fb, it);
-  sec.querySelector('video').onclick = () => { if(feedSound) feedToggle(); else feedUnmute(); };
+  const v = sec.querySelector('video'); v.muted = !feedSound;   // 模板带 muted 只是为了自动播放不被拦; 用户开过声就按有声创建, 否则后面自动加载的新页都是静音
+  v.onclick = () => { if(v.muted) feedUnmute(); else feedToggle(); };
   sec.querySelector('.fmute').onclick = feedUnmute;
   return sec;
 }
@@ -437,9 +438,10 @@ async function feedActivate(sec){
   if(feedActive !== sec) return;
   sec.querySelector('.fload').style.display = ok ? 'none' : '';
   if(!ok){ sec.querySelector('.fload').textContent = '这部剧暂时拿不到播放地址, 划到下一部吧'; return; }
+  v.muted = !feedSound;
   try{ await v.play(); }catch(err){ if(err && err.name === 'NotAllowedError' && feedActive === sec && view === 'feed'){ v.muted = true; try{ await v.play(); }catch(__){} } }   // 只在"有声自动播放被拦"时退回静音重试; 等待期间被 pause()/切页打断(AbortError)不能再起播
   if(feedActive !== sec || view !== 'feed'){ try{ v.pause(); }catch(_){} return; }   // 等待起播期间已经切页/打开了详情: 别在后面出声
-  if(!feedSound) sec.querySelector('.fmute').style.display = '';
+  sec.querySelector('.fmute').style.display = v.muted ? '' : 'none';   // 开过声但这一页被系统拦回静音时, 提示用户按 OK 解静音
   msState(true); keepScreenNow(true);
   const nx = pages[i+1]; if(nx) feedPrepare(nx).catch(()=>{});   // 预备下一页
   const nx2 = pages[i+2]; if(nx2) get('/episodes', {series_id: nx2.dataset.sid}).catch(()=>{});   // 再下一页先让后端缓存详情
@@ -451,7 +453,7 @@ function feedPauseAll(){ feedPages().forEach(p => { const v = p.querySelector('v
 function feedResume(){ if(view !== 'feed' || !feedActive) return; const v = feedActive.querySelector('video'); if(v && v.dataset.src && v.paused){ v.play().catch(()=>{}); msState(true); keepScreenNow(true); } }
 function feedGo(d){ const pages = feedPages(); if(!pages.length) return; let i = feedActive ? pages.indexOf(feedActive) : 0; if(i < 0) i = 0; const n = Math.max(0, Math.min(pages.length - 1, i + d)); if(n === i && d > 0){ feedMaybeLoadMore(); return; }   // 已在最后一页还往下: 直接续页(feedActivate 在页不变时会早退, 不会触发续页)
   fscroll.scrollTo({top: pages[n].offsetTop, behavior: 'auto'}); feedCheckActive(); }   // 直接跳(不出帧的内核里 smooth 滚动永远滚不动), scroll-snap 本来就是一屏一停
-function feedUnmute(){ feedSound = true; fscroll.querySelectorAll('.fmute').forEach(x => x.style.display = 'none'); fscroll.querySelectorAll('video').forEach(v => v.muted = false); }
+function feedUnmute(){ feedSound = true; fscroll.querySelectorAll('.fmute').forEach(x => x.style.display = 'none'); fscroll.querySelectorAll('video').forEach(v => v.muted = false); try{ localStorage.hqfsound = '1'; }catch(_){} }
 function feedToggle(){ if(!feedActive) return; const v = feedActive.querySelector('video'); if(!v || !v.dataset.src) return; if(v.paused) v.play().catch(()=>{}); else v.pause(); }
 async function feedFav(btn, it){ if(!acct || acct.error || !acct.loggedIn){ toast('先在「账号」页登录再收藏'); return; } const on = !btn.classList.contains('on'); try{ await post('/desktop/account/favorite', {series_id: it.series_id, favorite: on}); btn.classList.toggle('on', on); btn.querySelector('span').textContent = on ? '已收藏' : '收藏'; }catch(e){ toast('收藏没成功: ' + (e.message || '服务器没响应')); } }
 function feedStart(refresh){ feedSeq++; feedPauseAll(); fscroll.innerHTML = '<div class="fend floading" style="color:#888">推荐加载中…</div>'; feedCursor = ''; feedMore = true; feedLoading = false; feedActive = null; feedLayout(); feedRenderChips(); feedLoadMore(); }
@@ -465,7 +467,7 @@ document.addEventListener('keydown', e => {
   if(k === 'Enter' || k === ' ' || k === 'Select' || e.keyCode === 23){
     const onCtl = e.target && e.target.matches && e.target.matches('.fact, .fchip, .tab');
     if(onCtl && !(e.target.matches('.tab') && e.target.dataset.v === 'feed')) return;   // 焦点在按钮/其他标签上: 走默认的「OK = 点击」; 焦点在「刷剧」标签本身(电视冷启动默认落点)时 OK 也是暂停/继续, 不重渲染
-    e.preventDefault(); e.stopPropagation(); if(e.repeat) return; feedUnmute(); feedToggle(); return;
+    e.preventDefault(); e.stopPropagation(); if(e.repeat) return; const cv = feedActive && feedActive.querySelector('video'); if(cv && cv.muted) feedUnmute(); else feedToggle(); return;
   }
   if(k === 'ArrowRight'){ e.preventDefault(); e.stopPropagation(); const b = feedActive && feedActive.querySelector('[data-a=play]'); if(b) b.focus(); return; }
   if(k === 'ArrowLeft'){ e.preventDefault(); e.stopPropagation(); const t = document.querySelector('.tab.on'); if(t) t.focus(); return; }

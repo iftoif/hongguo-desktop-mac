@@ -352,10 +352,12 @@ function cards(list){
 // 匿名身份, 推荐不随账号变化; 会话由红果服务端维持, 同一 cursor 重放只拿同一页。「换一批」= 重新建会话 + 保留已看去重。
 const FEED_CH = [['recommend','推荐'],['motion','漫剧'],['live','真人剧']];
 const feedEl = document.getElementById('feed'), fch = document.getElementById('fch'), fscroll = document.getElementById('fscroll');
-let feedCh = localStorage.hqfch || 'recommend', feedCursor = '', feedMore = true, feedLoading = false, feedSeq = 0, feedActive = null, feedSound = localStorage.hqfsound === '1';   // 记住开过声: 下次打开新页直接有声
+let feedCh = localStorage.hqfch || 'recommend', feedCursor = '', feedMore = true, feedLoading = false, feedSeq = 0, feedActive = null, feedSuspended = false, feedSound = localStorage.hqfsound === '1';   // 记住开过声: 下次打开新页直接有声
 let feedSeen = new Set();
 try{ (JSON.parse(localStorage.hqfeedseen||'[]')).forEach(x => feedSeen.add(x)); }catch(_){}
 function feedSeenAdd(id){ feedSeen.add(id); try{ localStorage.hqfeedseen = JSON.stringify([...feedSeen].slice(-400)); }catch(_){} }
+function modalOpen(){ return getComputedStyle(modal).display !== 'none'; }   // 详情/播放器弹窗是否可见(和 hgBack 同一判法)
+function feedStopped(){ return feedSuspended || modalOpen() || view !== 'feed'; }   // 等待链每一步回来都要复查: 这期间可能切了 tab/开了详情/被 pauseAll
 function feedLayout(){ try{ feedEl.style.top = (document.querySelector('header').offsetHeight || 56) + 'px'; }catch(_){} }
 function feedRenderChips(){
   fch.innerHTML = FEED_CH.map(([k,n]) => `<div class="fchip${k===feedCh?' on':''}" data-ch="${k}">${n}</div>`).join('') +
@@ -411,7 +413,7 @@ function feedCheckActive(){
 }
 fscroll.addEventListener('scroll', () => { if(view === 'feed') feedCheckActive(); }, {passive: true});
 // 兜底: 非当前页的 video 只要一开播就按停(play() 的 promise 可能晚于切页才生效, 上面的 pause 拦不住这种)
-['play', 'playing'].forEach(ev => fscroll.addEventListener(ev, e => { const v = e.target; if(v.tagName === 'VIDEO' && !(feedActive && feedActive.contains(v))){ try{ v.pause(); }catch(_){} } }, true));
+['play', 'playing'].forEach(ev => fscroll.addEventListener(ev, e => { const v = e.target; if(v.tagName === 'VIDEO' && (modalOpen() || !(feedActive && feedActive.contains(v)))){ try{ v.pause(); }catch(_){} } }, true));   // 详情打开时当前页也不许响
 function feedPages(){ return [...fscroll.querySelectorAll('.fpage')]; }
 async function feedPrepare(sec){   // 取首集 vid 并挂 src(不播放); 返回是否就绪
   const v = sec.querySelector('video');
@@ -435,12 +437,12 @@ async function feedActivate(sec){
   pages.forEach((p, j) => { if(Math.abs(j - i) > 1) feedRelease(p); });   // 只留当前 ± 1 页的解码器/缓冲(电视硬解通道有限)
   const v = sec.querySelector('video');
   let ok = true; try{ ok = await feedPrepare(sec); }catch(e){ ok = false; }
-  if(feedActive !== sec) return;
+  if(feedActive !== sec || feedStopped()) return;   // 取地址期间点了「看全集」/切走: 到这里就停, 别在详情后面起播
   sec.querySelector('.fload').style.display = ok ? 'none' : '';
   if(!ok){ sec.querySelector('.fload').textContent = '这部剧暂时拿不到播放地址, 划到下一部吧'; return; }
   v.muted = !feedSound;
-  try{ await v.play(); }catch(err){ if(err && err.name === 'NotAllowedError' && feedActive === sec && view === 'feed'){ v.muted = true; try{ await v.play(); }catch(__){} } }   // 只在"有声自动播放被拦"时退回静音重试; 等待期间被 pause()/切页打断(AbortError)不能再起播
-  if(feedActive !== sec || view !== 'feed'){ try{ v.pause(); }catch(_){} return; }   // 等待起播期间已经切页/打开了详情: 别在后面出声
+  try{ await v.play(); }catch(err){ if(err && err.name === 'NotAllowedError' && feedActive === sec && !feedStopped()){ v.muted = true; try{ await v.play(); }catch(__){} } }   // 只在"有声自动播放被拦"时退回静音重试; 等待期间被 pause()/切页打断(AbortError)不能再起播
+  if(feedActive !== sec || feedStopped()){ try{ v.pause(); }catch(_){} return; }   // 等待起播期间已经切页/打开了详情: 别在后面出声
   sec.querySelector('.fmute').style.display = v.muted ? '' : 'none';   // 开过声但这一页被系统拦回静音时, 提示用户按 OK 解静音
   msState(true); keepScreenNow(true);
   const nx = pages[i+1]; if(nx) feedPrepare(nx).catch(()=>{});   // 预备下一页
@@ -449,14 +451,14 @@ async function feedActivate(sec){
 }
 function feedMaybeLoadMore(){ if(!feedMore || feedLoading) return; const pages = feedPages(); const i = feedActive ? pages.indexOf(feedActive) : 0; if(i >= pages.length - 2) feedLoadMore(); }
 function feedRelease(sec){ const v = sec.querySelector('video'); if(!v) return; try{ v.pause(); }catch(_){} try{ if(v.dataset.src){ v.removeAttribute('src'); v.load(); delete v.dataset.src; } }catch(_){} sec.querySelector('.fload').style.display = ''; sec.querySelector('.fload').textContent = '加载中…'; }
-function feedPauseAll(){ feedPages().forEach(p => { const v = p.querySelector('video'); if(v){ try{ v.pause(); }catch(_){} } }); msState(false); keepScreenNow(false); }   // 无条件 pause: 刚 play() 还没生效时 paused 仍是 true, 按 paused 判会漏掉
-function feedResume(){ if(view !== 'feed' || !feedActive) return; const v = feedActive.querySelector('video'); if(v && v.dataset.src && v.paused){ v.play().catch(()=>{}); msState(true); keepScreenNow(true); } }
+function feedPauseAll(){ feedSuspended = true; feedPages().forEach(p => { const v = p.querySelector('video'); if(v){ try{ v.pause(); }catch(_){} } }); msState(false); keepScreenNow(false); }   // 无条件 pause: 刚 play() 还没生效时 paused 仍是 true, 按 paused 判会漏掉
+function feedResume(){ feedSuspended = false; if(view !== 'feed' || !feedActive || modalOpen()) return; const v = feedActive.querySelector('video'); if(v && v.dataset.src && v.paused){ v.play().catch(()=>{}); msState(true); keepScreenNow(true); } }
 function feedGo(d){ const pages = feedPages(); if(!pages.length) return; let i = feedActive ? pages.indexOf(feedActive) : 0; if(i < 0) i = 0; const n = Math.max(0, Math.min(pages.length - 1, i + d)); if(n === i && d > 0){ feedMaybeLoadMore(); return; }   // 已在最后一页还往下: 直接续页(feedActivate 在页不变时会早退, 不会触发续页)
   fscroll.scrollTo({top: pages[n].offsetTop, behavior: 'auto'}); feedCheckActive(); }   // 直接跳(不出帧的内核里 smooth 滚动永远滚不动), scroll-snap 本来就是一屏一停
 function feedUnmute(){ feedSound = true; fscroll.querySelectorAll('.fmute').forEach(x => x.style.display = 'none'); fscroll.querySelectorAll('video').forEach(v => v.muted = false); try{ localStorage.hqfsound = '1'; }catch(_){} }
 function feedToggle(){ if(!feedActive) return; const v = feedActive.querySelector('video'); if(!v || !v.dataset.src) return; if(v.paused) v.play().catch(()=>{}); else v.pause(); }
 async function feedFav(btn, it){ if(!acct || acct.error || !acct.loggedIn){ toast('先在「账号」页登录再收藏'); return; } const on = !btn.classList.contains('on'); try{ await post('/desktop/account/favorite', {series_id: it.series_id, favorite: on}); btn.classList.toggle('on', on); btn.querySelector('span').textContent = on ? '已收藏' : '收藏'; }catch(e){ toast('收藏没成功: ' + (e.message || '服务器没响应')); } }
-function feedStart(refresh){ feedSeq++; feedPauseAll(); fscroll.innerHTML = '<div class="fend floading" style="color:#888">推荐加载中…</div>'; feedCursor = ''; feedMore = true; feedLoading = false; feedActive = null; feedLayout(); feedRenderChips(); feedLoadMore(); }
+function feedStart(refresh){ feedSeq++; feedPauseAll(); feedSuspended = false; fscroll.innerHTML = '<div class="fend floading" style="color:#888">推荐加载中…</div>'; feedCursor = ''; feedMore = true; feedLoading = false; feedActive = null; feedLayout(); feedRenderChips(); feedLoadMore(); }
 function switchTab(v){ const t = document.querySelector('.tab[data-v="' + v + '"]'); if(t) t.click(); }
 // 遥控器/键盘(捕获阶段, 只在刷剧页): ↑↓ 换剧, OK/空格 暂停·继续(第一次顺带开声音), ▶ 焦点到「看全集」, ◀ 焦点回标签栏
 document.addEventListener('keydown', e => {

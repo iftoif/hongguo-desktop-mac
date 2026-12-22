@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="784de9771ab9ef41b86861bd674dc86e20b1f1a1"   # 2026-12-19 v0.2.190: 详情三级回退(preload→video_detail→player batch API)+播放 native profile 2026.12.18.1; 替代我们的 0004(已退役)
+PINNED_COMMIT="9bbed7c819c6547f950ebaeb0c7a25b348a12282"   # 2026-12-22 v0.2.194: 详情三级回退+native profile(承 0.2.190)、官方预约榜、AI 搜剧、云同步(历史/收藏分开对账+过滤已删/零 id)、resolver bundle 刷新; 0003 随 cloud.go 改动重做
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"
@@ -55,6 +55,17 @@ if [ -z "$SRC" ]; then
   git -C "$SRC" checkout -q FETCH_HEAD
 fi
 [ -f "$SRC/core/cmd/hongguotv/main.go" ] || { echo "[build-core] $SRC 不是 hongguo-tv 源码"; exit 1; }
+# iCloud「优化储存」会把源码树里不常碰的文件腾成 dataless 占位, git mmap 直接报 "Resource deadlock avoided"
+# (2026-12-22 实测腾了 183 个, 连 go.mod 和 pack 索引都在) → 动 git 之前先拉回来
+if command -v brctl >/dev/null 2>&1 && [ -d "$SRC" ]; then
+  n=$(find "$SRC" -type f -flags +dataless 2>/dev/null | wc -l | tr -d ' ')
+  if [ "$n" != 0 ]; then
+    echo "[build-core] iCloud 腾空了 $n 个源码文件, 拉回来..."
+    find "$SRC" -type f -flags +dataless -print0 2>/dev/null | xargs -0 brctl download 2>/dev/null
+    for i in $(seq 1 30); do [ "$(find "$SRC" -type f -flags +dataless 2>/dev/null | wc -l | tr -d ' ')" = 0 ] && break; sleep 2; done
+    echo "[build-core] 还剩 $(find "$SRC" -type f -flags +dataless 2>/dev/null | wc -l | tr -d ' ') 个 dataless"
+  fi
+fi
 # 托管的浅克隆: 对齐到 PINNED_COMMIT(改了 PINNED 再跑不能还编旧提交); 用户自己用 --src 指定的不动
 if [ -z "$USER_SRC" ] && [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$PINNED_COMMIT" ] && [ -d "$SRC/.git" ]; then
   echo "[build-core] 源码不在 pinned 提交, 对齐 → ${PINNED_COMMIT:0:12}"

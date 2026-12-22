@@ -1,5 +1,5 @@
 diff --git a/core/cmd/hongguotv/cloud.go b/core/cmd/hongguotv/cloud.go
-index 7727cbc..f871734 100644
+index 6965b5b..639880d 100644
 --- a/core/cmd/hongguotv/cloud.go
 +++ b/core/cmd/hongguotv/cloud.go
 @@ -11,6 +11,7 @@ import (
@@ -10,16 +10,16 @@ index 7727cbc..f871734 100644
  )
  
  var errCloudMetadataIdentity = errors.New("云端详情身份不一致")
-@@ -375,7 +376,7 @@ func (c *passportClient) pullLibrary(ctx context.Context, uid string, local Libr
- 			if asBool(r["is_delete"]) {
+@@ -403,7 +404,7 @@ func (c *passportClient) pullLibrary(ctx context.Context, uid string, local Libr
  				continue
  			}
+ 			historyIDs[id] = true
 -			e := LibraryEntry{Drama: Drama{SeriesID: id, Title: asString(r["book_name"]), Cover: asString(r["thumb_url"]), EpisodeCount: asInt(r["episode_cnt"]), SeasonIndex: asInt(r["season_index"]), MultiSeason: asBool(r["is_multi_season"])}, VideoID: asString(r["vid"]), Episode: asInt(r["vid_index"]), Position: accountSeconds(r["current_play_position"]) / 1000, Duration: accountSeconds(r["duration"]) / 1000, LastPlayedAt: accountEpoch(r["read_timestamp_ms"])}
 +			e := LibraryEntry{Drama: Drama{SeriesID: id, Title: decodeCloudTitle(asString(r["book_name"])), Cover: asString(r["thumb_url"]), EpisodeCount: asInt(r["episode_cnt"]), SeasonIndex: asInt(r["season_index"]), MultiSeason: asBool(r["is_multi_season"])}, VideoID: asString(r["vid"]), Episode: asInt(r["vid_index"]), Position: accountSeconds(r["current_play_position"]) / 1000, Duration: accountSeconds(r["duration"]) / 1000, LastPlayedAt: accountEpoch(r["read_timestamp_ms"])}
  			if e.Episode < 1 || e.Episode > 10000 || e.Position < 0 || e.Position > 86400 || e.LastPlayedAt <= 0 {
- 				continue
- 			}
-@@ -384,6 +385,9 @@ func (c *passportClient) pullLibrary(ctx context.Context, uid string, local Libr
+ 				if old, ok := entries[id]; ok {
+ 					remote[id] = old
+@@ -415,6 +416,9 @@ func (c *passportClient) pullLibrary(ctx context.Context, uid string, local Libr
  				if e.Drama.Title == "" {
  					e.Drama = old.Drama
  				}
@@ -29,7 +29,7 @@ index 7727cbc..f871734 100644
  				if seasonIndex > 0 {
  					e.Drama.SeasonIndex = seasonIndex
  				} else if e.Drama.SeasonIndex <= 0 {
-@@ -623,9 +627,13 @@ func (s *libraryStore) mergeCloud(remote []LibraryEntry, stamp int64) error {
+@@ -690,9 +694,13 @@ func (s *libraryStore) mergeCloudSnapshot(snapshot cloudLibrarySnapshot, stamp i
  			indices[id] = i
  		}
  		e := &d.Entries[i]
@@ -41,10 +41,10 @@ index 7727cbc..f871734 100644
 +		if e.Drama.Cover == "" && r.Drama.Cover != "" {
 +			e.Drama.Cover = r.Drama.Cover
 +		}
- 		if !pending["progress:"+id] && d.Cloud.Hidden["history:"+id] == 0 && r.LastPlayedAt > e.LastPlayedAt {
+ 		if snapshot.HistoryIDs[id] && !pending["progress:"+id] && d.Cloud.Hidden["history:"+id] == 0 && r.LastPlayedAt > e.LastPlayedAt {
  			fav, like, videos := e.FavoriteAt, e.LikedAt, e.LikedVideos
  			*e = r
-@@ -655,3 +663,16 @@ func (s *libraryStore) mergeCloud(remote []LibraryEntry, stamp int64) error {
+@@ -722,3 +730,16 @@ func (s *libraryStore) mergeCloudSnapshot(snapshot cloudLibrarySnapshot, stamp i
  	pruneLibraryEntries(&d)
  	return s.persistLocked(d)
  }

@@ -217,11 +217,44 @@ RANK_BOARDS = {
     "comic": "/rank/hot-comic-drama",
     "ai": "/rank/hot-ai-drama",
     "new": "new",
+    "reserve": "/rank/subscribe-drama",   # 官方预约榜(未上线剧 + 预约数), 上游 0.2.194 起
 }
 RANK_NAMES = {
     "recommend": "推荐榜", "hot": "热播榜", "new": "新剧榜",
-    "real": "真人剧榜", "comic": "漫剧榜", "ai": "AI剧榜",
+    "real": "真人剧榜", "comic": "漫剧榜", "ai": "AI剧榜", "reserve": "预约榜",
 }
+
+FEED_CHANNELS = {"recommend": "推荐", "motion": "漫剧", "live": "真人剧"}
+
+
+def feed(channel="recommend", cursor=""):
+    """官方 App 首页「单列推荐」流(抖音式上下滑找剧): 核心 /api/v1/feed(补丁 0007 → openhongguo SDK Discover,
+    bookmall/tab tab_type=16 首批 3+6 部, 之后 cell/change 按 next_offset 续页)。匿名身份, 推荐不随账号变化。
+    不缓存: 每页游标不同, 推荐会话由红果服务端维持; 同一 cursor 重放只会拿到同一页。"""
+    channel = (channel or "recommend").strip()
+    if channel not in FEED_CHANNELS:
+        raise ValueError(f"channel必须是 {list(FEED_CHANNELS)}")
+    params = {"channel": channel}
+    if cursor:
+        params["cursor"] = cursor
+    data = _get("/api/v1/feed", params=params, timeout=60)
+    return {"channel": channel, "name": FEED_CHANNELS[channel], "items": data.get("items") or [],
+            "cursor": data.get("cursor") or "", "has_more": bool(data.get("has_more"))}
+
+
+def ai_search(query):
+    """AI 搜剧(按剧情描述找剧): 核心 /api/v1/ai-search, 登录账号走红果 AI 推荐, 流式返回 summary + items(带 reason)。不缓存。"""
+    query = (query or "").strip()
+    if not query:
+        raise ValueError("请输入剧情描述或关键词")
+    data = _post("/api/v1/ai-search", body={"query": query[:120]}, timeout=150)
+    items = []
+    for it in (data.get("items") or []):
+        it = dict(it)
+        if "episode_count" in it:   # 核心 Drama 的字段名是 episode_count, 页面 cards() 读的是旧函数面的 episode_cnt
+            it.setdefault("episode_cnt", it.get("episode_count") or 0)
+        items.append(it)
+    return {"query": data.get("query") or query, "summary": data.get("summary") or "", "items": items}
 
 
 def rank(board="recommend", limit=30):
@@ -831,6 +864,6 @@ def install(ns):
                  "RANK_BOARDS", "RANK_NAMES", "GENRES", "GENRE_NAMES", "SIGN_SERVERS", "ENGINE", "CoreError",
                  "play_info", "play_path", "media_url", "stream_response", "danmaku", "comments", "related",
                  "seasons", "rank_boards", "health", "is_ready", "account_status", "account_post",
-                 "library_snapshot", "library_change"):
+                 "library_snapshot", "library_change", "feed", "ai_search", "FEED_CHANNELS"):
         ns[name] = globals()[name]
     ns["ENGINE"] = ENGINE

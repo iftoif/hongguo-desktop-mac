@@ -1,0 +1,109 @@
+diff --git a/core/cmd/hongguotv/feed.go b/core/cmd/hongguotv/feed.go
+new file mode 100644
+index 0000000..232e7ba
+--- /dev/null
++++ b/core/cmd/hongguotv/feed.go
+@@ -0,0 +1,91 @@
++package main
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"strings"
++	"time"
++
++	"github.com/beilunyang/openhongguo/sdk"
++)
++
++// fusion(0007): 官方 App 首页「单列推荐」流(抖音式上下滑找剧)。
++// 官方 7.x 的模板 7 单列推荐读 bookmall/tab(tab_type=16, bottom_tab_type=7)首批 3+6 部, 之后 cell/change 按 next_offset 续页;
++// SDK 的 Discover 已经把这条路封装好(含匿名设备注册与签名), 这里只做 HTTP 面: GET /api/v1/feed?channel=&cursor=
++// channel: 空/recommend=推荐, motion=漫剧, live=真人剧(SDK 还支持 找剧/首页真人剧/首页漫剧)。
++// 匿名身份拿到的推荐不随账号变化; 登录态个性化留待后续(SDK Options.AuthProvider)。
++
++type feedItem struct {
++	SeriesID     string   `json:"series_id"`
++	Title        string   `json:"title"`
++	Cover        string   `json:"cover"`
++	Intro        string   `json:"intro"`
++	EpisodeCount int      `json:"episode_cnt"`
++	Author       string   `json:"author,omitempty"`
++	Category     string   `json:"category,omitempty"`
++	Tags         []string `json:"tags,omitempty"`
++}
++
++type feedResult struct {
++	Channel string     `json:"channel"`
++	Items   []feedItem `json:"items"`
++	Cursor  string     `json:"cursor"`
++	HasMore bool       `json:"has_more"`
++}
++
++func feedChannelName(raw string) (string, error) {
++	switch strings.ToLower(strings.TrimSpace(raw)) {
++	case "", "recommend", "推荐":
++		return "推荐", nil
++	case "motion", "comic", "漫剧":
++		return "漫剧", nil
++	case "live", "real", "真人剧":
++		return "真人剧", nil
++	}
++	return "", errors.New("channel 必须是 recommend/motion/live")
++}
++
++func (c *hongguoClient) Feed(ctx context.Context, channel, cursor string) (feedResult, error) {
++	client, err := c.playerDirectorySDK()
++	if err != nil {
++		return feedResult{}, err
++	}
++	page, err := client.Discover(ctx, sdk.DiscoverOptions{Channel: channel, Cursor: cursor})
++	if err != nil {
++		return feedResult{}, err
++	}
++	result := feedResult{Channel: channel, Items: make([]feedItem, 0, len(page.Items)), Cursor: page.Cursor, HasMore: page.HasMore}
++	for _, it := range page.Items {
++		result.Items = append(result.Items, feedItem{
++			SeriesID: it.ID, Title: it.Title, Cover: it.CoverURL, Intro: it.Description,
++			EpisodeCount: it.EpisodeCount, Author: it.Author, Category: it.Category,
++		})
++	}
++	return result, nil
++}
++
++func (s *server) feed(w http.ResponseWriter, r *http.Request) {
++	if r.Method != http.MethodGet {
++		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
++		return
++	}
++	channel, err := feedChannelName(r.URL.Query().Get("channel"))
++	if err != nil {
++		writeError(w, http.StatusBadRequest, err.Error())
++		return
++	}
++	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
++	if len(cursor) > 4096 {
++		writeError(w, http.StatusBadRequest, "cursor 过长")
++		return
++	}
++	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
++	defer cancel()
++	result, err := s.hongguo.Feed(ctx, channel, cursor)
++	if err != nil {
++		writeError(w, http.StatusBadGateway, err.Error())
++		return
++	}
++	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result})
++}
+diff --git a/core/cmd/hongguotv/main.go b/core/cmd/hongguotv/main.go
+index 42e60fa..c99fd8b 100644
+--- a/core/cmd/hongguotv/main.go
++++ b/core/cmd/hongguotv/main.go
+@@ -128,6 +128,7 @@ func main() {
+ 	mux.HandleFunc("/api/v1/Category", s.category)
+ 	mux.HandleFunc("/api/v1/rank", s.rank)
+ 	mux.HandleFunc("/api/v1/Rank", s.rank)
++	mux.HandleFunc("/api/v1/feed", s.feed)   // fusion(0007): 官方首页单列推荐流
+ 	mux.HandleFunc("/api/v1/radar", s.radarSnapshot)
+ 	mux.HandleFunc("/api/v1/series/detail", s.seriesDetail)
+ 	mux.HandleFunc("/api/v1/SeriesDetail", s.seriesDetail)

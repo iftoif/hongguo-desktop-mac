@@ -525,6 +525,32 @@ def api_rank_boards():
     return {"engine": getattr(H, "ENGINE", "unidbg"), "boards": [{"id": k, "name": v} for k, v in H.RANK_NAMES.items()]}
 
 
+@app.get("/feed")
+def api_feed(channel: str = "recommend", cursor: str = Query("", max_length=4096, description="上一页返回的 cursor")):
+    """官方 App 首页单列推荐流(抖音式上下滑)。channel=recommend|motion|live; 游标翻页, 不缓存。"""
+    try:
+        return H.feed(channel, cursor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"feed失败(go引擎): {e}")
+    except Exception as e:
+        raise HTTPException(500, f"feed失败: {e}")
+
+
+@app.get("/ai-search")
+def api_ai_search(q: str = Query(..., min_length=1, max_length=120, description="剧情描述或关键词")):
+    """AI 搜剧: 按剧情描述找剧(登录账号走红果 AI 推荐)。只读, 不缓存。"""
+    try:
+        return H.ai_search(q)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except getattr(H, "CoreError", ()) as e:
+        raise HTTPException(502, f"ai-search失败(go引擎): {e}")
+    except Exception as e:
+        raise HTTPException(500, f"ai-search失败: {e}")
+
+
 @app.get("/engine")
 def api_engine():
     """本地维护: 当前引擎与核心健康(UI 角标/排障用)。"""

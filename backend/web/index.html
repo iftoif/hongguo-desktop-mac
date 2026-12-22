@@ -96,6 +96,29 @@
   .sn.cur { background:#ff6b35; color:#fff; }   /* 当前季 */
   .rel .card { width:110px; flex:none; }
   .fav.on { background:#ff6b35; color:#fff; }
+  /* ---- 刷剧: 官方 App 首页「单列推荐」流(抖音式上下滑, 每页自动试播该剧第 1 集) ---- */
+  #feed { position:fixed; left:0; right:0; bottom:0; top:60px; background:#000; z-index:5; }
+  #fch { position:absolute; left:0; right:0; top:0; z-index:6; display:flex; gap:8px; align-items:center; padding:10px 14px; background:linear-gradient(rgba(0,0,0,.75),rgba(0,0,0,0)); }
+  .fchip { padding:5px 12px; border-radius:14px; background:rgba(40,40,40,.85); border:1px solid #444; color:#ddd; cursor:pointer; font-size:13px; }
+  .fchip.on { background:#ff6b35; color:#fff; border-color:#ff6b35; }
+  .fchip:focus,.fact:focus { outline:2px solid #fff; outline-offset:1px; }
+  #fscroll { position:absolute; left:0; right:0; top:0; bottom:0; overflow-y:scroll; scroll-snap-type:y mandatory; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; scrollbar-width:none; }
+  #fscroll::-webkit-scrollbar { display:none; }
+  .fpage { position:relative; height:100%; scroll-snap-align:start; scroll-snap-stop:always; background:#000; overflow:hidden; }
+  .fpage video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
+  .fshade { position:absolute; left:0; right:0; bottom:0; height:45%; background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.85)); pointer-events:none; }
+  .finfo { position:absolute; left:16px; bottom:22px; right:100px; color:#fff; text-shadow:0 1px 2px #000; pointer-events:none; }
+  .finfo .ft { font-size:20px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .finfo .fm { font-size:12px; color:#ffd166; margin-top:4px; }
+  .finfo .fd { font-size:13px; color:#ddd; margin-top:6px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .facts { position:absolute; right:14px; bottom:26px; display:flex; flex-direction:column; gap:12px; }
+  .fact { width:58px; height:58px; border-radius:50%; background:rgba(40,40,40,.8); border:1px solid #555; color:#fff; font-size:20px; line-height:1; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:0; }
+  .fact span { font-size:10px; margin-top:3px; color:#ccc; }
+  .fact.on { background:#ff6b35; border-color:#ff6b35; }
+  .fmute { position:absolute; left:14px; top:58px; z-index:6; background:rgba(0,0,0,.6); color:#fff; font-size:12px; padding:5px 10px; border-radius:14px; cursor:pointer; }
+  .fload { position:absolute; left:0; right:0; top:50%; text-align:center; color:#bbb; font-size:14px; }
+  .fend { position:relative; height:100%; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; color:#aaa; font-size:15px; }
+  .fend button { font-size:15px; }
 </style>
 </head>
 <body>
@@ -103,7 +126,8 @@
   <h1>🎬 红果短剧</h1>
   <span id="eng" title="当前解析引擎">引擎 …</span>
   <div class="tabs">
-    <div class="tab on" data-v="search">搜索</div>
+    <div class="tab on" data-v="feed">刷剧</div>
+    <div class="tab" data-v="search">搜索</div>
     <div class="tab" data-v="rank">榜单</div>
     <div class="tab" data-v="latest">今日上新</div>
     <div class="tab" data-v="account">账号</div>
@@ -114,13 +138,14 @@
 
 <div class="sub" id="sub"></div>
 <div class="grid" id="grid"></div>
+<div id="feed" style="display:none"><div id="fch"></div><div id="fscroll"></div></div>
 
 <div id="modal" style="display:none"><div class="box" id="box"></div></div>
 
 <script>
 // ---- TV 遥控器 / 键盘可用: 可点的 div(.ep/.card/.sn/.close)补 tabindex, 聚焦后 Enter/空格 = 点击 ----
 (function(){
-  const SEL = '.ep,.card,.sn,.close,.tab';
+  const SEL = '.ep,.card,.sn,.close,.tab,.fact,.fchip';
   const fix = root => { if(!(root instanceof Element)) return; const list = root.matches(SEL) ? [root] : []; list.push(...root.querySelectorAll(SEL)); list.forEach(el => { if(!el.hasAttribute('tabindex')) el.tabIndex = 0; }); };
   const boot = () => { fix(document.body); new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(fix))).observe(document.body, {childList:true, subtree:true}); };
   if(document.body) boot(); else document.addEventListener('DOMContentLoaded', boot);
@@ -151,7 +176,7 @@ let ENGINE='unidbg', QUALITY = localStorage.hqq || '1080P', RATE = parseFloat(lo
   if(ENGINE==='go'){ el.textContent = e.core_ok ? `Go 核心 ${e.core_version||''}` : 'Go 核心 ✗ 不可达'; el.className = e.core_ok?'ok':'bad'; el.title = e.core_url||''; }
   else { el.textContent='unidbg 引擎'; el.title='旧签名链'; } }catch(e){} })();
 
-let view = 'search';
+let view = 'feed';
 const sub = document.getElementById('sub'), grid = document.getElementById('grid');
 
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
@@ -272,8 +297,15 @@ async function fillBoards(sel){
 }
 function renderSub(){
   gridSeq++; grid.innerHTML='';
+  if(view==='feed'){   // 刷剧页: 隐藏搜索条/网格, 推荐流占满标签栏以下; 回来时续播而不是重建(保留滑到的位置)
+    sub.style.display='none'; grid.style.display='none'; feedEl.style.display='block'; feedLayout(); feedRenderChips();
+    if(fscroll.querySelector('.fpage')) feedResume(); else feedStart(false);
+    return;
+  }
+  feedEl.style.display='none'; sub.style.display=''; grid.style.display=''; feedPauseAll();
   if(view==='search'){
-    sub.innerHTML = `<input id="qq" placeholder="输入剧名" style="flex:1;min-width:200px"><button onclick="doSearch()">搜索</button>`;
+    sub.innerHTML = `<select id="smode" title="按剧名搜, 或按剧情描述让 AI 找剧"><option value="name">按剧名</option><option value="ai">按剧情找剧</option></select><input id="qq" placeholder="输入剧名" style="flex:1;min-width:200px"><button onclick="doSearch()">搜索</button><div id="aisum" style="flex-basis:100%;color:#bbb;font-size:13px;display:none"></div>`;
+    document.getElementById('smode').onchange = e => { document.getElementById('qq').placeholder = e.target.value==='ai' ? '描述你想看的剧情, 如: 女主重生复仇 短剧' : '输入剧名'; };
     document.getElementById('qq').onkeydown = e => { if(e.key==='Enter' || e.key==='Select' || e.keyCode===23){ if(!e.repeat) doSearch(); } };   // 有的电视内核把遥控器 OK 报成 keyCode 23
   } else if(view==='account'){
     // 每次 tab 都重新读状态: acct 只在登录/退出时更新过, 重开 App 后直接点进来会停在初始值(以前显示成"未登录")
@@ -292,7 +324,11 @@ function renderSub(){
   }
 }
 let gridSeq = 0;   // 搜索/榜单/上新: 只认最后一次请求(快速切页时旧请求晚到, 以前会把新页面盖成"错误: ...")
-async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; const my=++gridSeq, vw=view; try{ const r=await get('/search',{q:v}); if(my!==gridSeq || vw!==view) return; cards(r.results); }catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
+async function doSearch(){ const v=document.getElementById('qq').value.trim(); if(!v)return; grid.innerHTML='搜索中...'; const my=++gridSeq, vw=view;
+  const ai = document.getElementById('smode') && document.getElementById('smode').value==='ai'; const sum = document.getElementById('aisum'); if(sum){ sum.style.display='none'; sum.textContent=''; }
+  try{ if(ai){ const r=await get('/ai-search',{q:v}); if(my!==gridSeq || vw!==view) return; if(sum && r.summary){ sum.textContent = 'AI: ' + r.summary; sum.style.display=''; } cards(r.items); }
+    else { const r=await get('/search',{q:v}); if(my!==gridSeq || vw!==view) return; cards(r.results); } }
+  catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
 async function doRank(){ grid.innerHTML='加载中...'; const my=++gridSeq, vw=view; try{ const r=await get('/rank',{board:document.getElementById('board').value,limit:30}); if(my!==gridSeq || vw!==view) return; document.getElementById('bmode').textContent = r.name||''; cards(r.items); }catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
 async function doLatest(){ grid.innerHTML='加载中...'; const my=++gridSeq, vw=view; try{ const r=await get('/latest',{genre:document.getElementById('genre').value,only_today:document.getElementById('today').checked,limit:60}); if(my!==gridSeq || vw!==view) return; document.getElementById('lmode').textContent = r.mode||''; cards(r.items); }catch(e){ if(my!==gridSeq || vw!==view) return; grid.innerHTML='错误: '+esc(e.message); } }
 
@@ -305,11 +341,132 @@ function cards(list){
     const cv = it.cover ? '/img?url='+encodeURIComponent(it.cover) : '';
     d.innerHTML = `<div class="ph">${esc((it.title||'?').slice(0,1))}</div><img class="cover" loading="lazy" src="${cv}" onerror="this.remove()">
       <div class="info"><div class="t">${it.rank?`<span class="rk">#${esc(it.rank)}</span>`:''}${esc(it.title||'')}${it.today?'<span class="badge">今日</span>':''}</div>
-      <div class="m">${esc(it.episode_cnt||0)}集 ${it.score?'★'+esc(it.score):''} ${esc(hot)}</div></div>`;
+      <div class="m">${esc(it.episode_cnt||0)}集 ${it.score?'★'+esc(it.score):''} ${esc(hot)}</div>${it.reason?`<div class="m" style="color:#ffd166">AI: ${esc(it.reason)}</div>`:''}</div>`;
     d.onclick = ()=>openSeries(it.series_id, it.title);
     grid.appendChild(d);
   });
 }
+
+// ---- 刷剧: 官方 App 首页「单列推荐」流(抖音式上下滑, 每页自动试播该剧第 1 集) ----
+// 数据: /feed → 核心 /api/v1/feed(补丁 0007, openhongguo SDK Discover = bookmall/tab tab_type=16 首批 3+6 部, 之后 cell/change 续页)。
+// 匿名身份, 推荐不随账号变化; 会话由红果服务端维持, 同一 cursor 重放只拿同一页。「换一批」= 重新建会话 + 保留已看去重。
+const FEED_CH = [['recommend','推荐'],['motion','漫剧'],['live','真人剧']];
+const feedEl = document.getElementById('feed'), fch = document.getElementById('fch'), fscroll = document.getElementById('fscroll');
+let feedCh = localStorage.hqfch || 'recommend', feedCursor = '', feedMore = true, feedLoading = false, feedSeq = 0, feedActive = null, feedSound = false;
+let feedSeen = new Set();
+try{ (JSON.parse(localStorage.hqfeedseen||'[]')).forEach(x => feedSeen.add(x)); }catch(_){}
+function feedSeenAdd(id){ feedSeen.add(id); try{ localStorage.hqfeedseen = JSON.stringify([...feedSeen].slice(-400)); }catch(_){} }
+function feedLayout(){ try{ feedEl.style.top = (document.querySelector('header').offsetHeight || 56) + 'px'; }catch(_){} }
+function feedRenderChips(){
+  fch.innerHTML = FEED_CH.map(([k,n]) => `<div class="fchip${k===feedCh?' on':''}" data-ch="${k}">${n}</div>`).join('') +
+    '<div class="fchip" data-ch="refresh" title="重新建一次推荐会话(保留已看去重)">🔁 换一批</div><div style="flex:1"></div><div class="fchip" data-ch="search" title="按剧名 / 按剧情搜剧">🔍 搜剧</div>';
+  fch.querySelectorAll('.fchip').forEach(c => c.onclick = () => { const k = c.dataset.ch; if(k==='search'){ switchTab('search'); return; } if(k==='refresh'){ feedStart(true); return; } feedCh = k; localStorage.hqfch = k; feedRenderChips(); feedStart(false); });
+}
+function feedPage(it){
+  const sec = document.createElement('section'); sec.className = 'fpage'; sec.dataset.sid = it.series_id; sec.dataset.title = it.title; sec.dataset.cat = it.category || '';
+  sec.innerHTML = `<video playsinline muted loop preload="none"></video><div class="fshade"></div>
+    <div class="finfo"><div class="ft">${esc(it.title)}</div><div class="fm">${it.episode_cnt ? it.episode_cnt + '集' : ''} ${esc(it.category||'')}</div><div class="fd">${esc(it.intro||'')}</div></div>
+    <div class="facts"><button class="fact" data-a="play" title="看全集(遥控器 ▶)">▶<span>看全集</span></button><button class="fact" data-a="fav" title="收藏">♥<span>收藏</span></button><button class="fact" data-a="skip" title="不感兴趣, 下一部">✕<span>跳过</span></button></div>
+    <div class="fmute" style="display:none">🔇 声音关闭 · 按确定键 / 点一下开启</div><div class="fload">加载中…</div>`;
+  sec.querySelector('[data-a=play]').onclick = () => openSeries(it.series_id, it.title);
+  sec.querySelector('[data-a=skip]').onclick = () => feedGo(1);
+  const fb = sec.querySelector('[data-a=fav]'); fb.onclick = () => feedFav(fb, it);
+  sec.querySelector('video').onclick = () => { if(feedSound) feedToggle(); else feedUnmute(); };
+  sec.querySelector('.fmute').onclick = feedUnmute;
+  return sec;
+}
+function feedEndCard(msg){ const d = document.createElement('div'); d.className = 'fend'; d.innerHTML = `<div>${esc(msg || '暂时没有新的推荐了')}</div><button onclick="feedStart(true)">🔁 换一批</button><button onclick="switchTab('rank')">看榜单</button>`; return d; }
+async function feedLoadMore(){
+  if(feedLoading || !feedMore) return; feedLoading = true; const my = feedSeq;
+  try{
+    for(let hop = 0; hop < 3; hop++){   // 整页都是看过的就再翻一页(官方匿名推荐池有限, 实测 ~50 部后开始重复)
+      const r = await get('/feed', {channel: feedCh, cursor: feedCursor});
+      if(my !== feedSeq) return;
+      let fresh = 0;
+      (r.items || []).forEach(it => { if(!it.series_id || feedSeen.has(it.series_id)) return; feedSeenAdd(it.series_id); fresh++; fscroll.appendChild(feedPage(it)); });
+      feedCursor = r.cursor || '';
+      if(fresh > 0){ feedMore = !!r.has_more; break; }
+      feedMore = !!r.has_more && hop < 2;
+      if(!feedMore) break;
+    }
+    if(my === feedSeq){ const ld = fscroll.querySelector('.floading'); if(ld) ld.remove(); }
+    if(!feedMore && my === feedSeq){ const old = fscroll.querySelector('.fend'); if(old) old.remove(); fscroll.appendChild(feedEndCard()); }
+    feedObserve();
+  }catch(e){ if(my === feedSeq){ const old = fscroll.querySelector('.fend'); if(old) old.remove(); fscroll.appendChild(feedEndCard('加载失败: ' + (e.message || '服务器没响应') + ' — 点「换一批」重试')); } }
+  finally{ if(my === feedSeq) feedLoading = false; }
+}
+function feedObserve(){ feedCheckActive(); }
+// 激活判定以滚动位置为准(离顶最近的那页)。没用 IntersectionObserver: 不出帧的内核/后台页里它可能一直不回调, 页面就永远不起播
+let feedCheckPending = false, feedCheckTimer = 0;
+function feedCheckActive(){
+  if(feedCheckPending) return; feedCheckPending = true;
+  const run = () => { if(!feedCheckPending) return; feedCheckPending = false;
+    const pages = feedPages(); if(!pages.length) return;
+    const top = fscroll.getBoundingClientRect().top; let best = null, bd = 1e9;
+    pages.forEach(p => { const d = Math.abs(p.getBoundingClientRect().top - top); if(d < bd){ bd = d; best = p; } });
+    if(best && bd < fscroll.clientHeight * .6) feedActivate(best);
+  };
+  requestAnimationFrame(run); clearTimeout(feedCheckTimer); feedCheckTimer = setTimeout(run, 250);   // rAF 在不出帧的内核里也可能不跑, 250ms 后兜底
+}
+fscroll.addEventListener('scroll', () => { if(view === 'feed') feedCheckActive(); }, {passive: true});
+function feedPages(){ return [...fscroll.querySelectorAll('.fpage')]; }
+async function feedPrepare(sec){   // 取首集 vid 并挂 src(不播放); 返回是否就绪
+  const v = sec.querySelector('video');
+  if(v.dataset.src) return true;
+  const eps = await get('/episodes', {series_id: sec.dataset.sid});
+  const list = eps.episodes || [];
+  if(!list.length) return false;
+  sec.dataset.vid = list[0].vid;
+  sec.querySelector('.fm').textContent = `${list.length}集 ${sec.dataset.cat || ''}`;
+  v.dataset.src = q({series_id: sec.dataset.sid, vid: list[0].vid, quality: QUALITY});
+  v.src = '/stream' + v.dataset.src; v.preload = 'auto';
+  return true;
+}
+async function feedActivate(sec){
+  if(feedActive === sec) return;
+  const pages = feedPages(), i = pages.indexOf(sec);
+  feedActive = sec;
+  pages.forEach((p, j) => { if(Math.abs(j - i) > 1) feedRelease(p); });   // 只留当前 ± 1 页的解码器/缓冲(电视硬解通道有限)
+  const v = sec.querySelector('video');
+  let ok = true; try{ ok = await feedPrepare(sec); }catch(e){ ok = false; }
+  if(feedActive !== sec) return;
+  sec.querySelector('.fload').style.display = ok ? 'none' : '';
+  if(!ok){ sec.querySelector('.fload').textContent = '这部剧暂时拿不到播放地址, 划到下一部吧'; return; }
+  try{ await v.play(); }catch(err){ if(err && err.name === 'NotAllowedError' && feedActive === sec && view === 'feed'){ v.muted = true; try{ await v.play(); }catch(__){} } }   // 只在"有声自动播放被拦"时退回静音重试; 等待期间被 pause()/切页打断(AbortError)不能再起播
+  if(feedActive !== sec || view !== 'feed'){ try{ v.pause(); }catch(_){} return; }   // 等待起播期间已经切页/打开了详情: 别在后面出声
+  if(!feedSound) sec.querySelector('.fmute').style.display = '';
+  msState(true); keepScreenNow(true);
+  const nx = pages[i+1]; if(nx) feedPrepare(nx).catch(()=>{});   // 预备下一页
+  const nx2 = pages[i+2]; if(nx2) get('/episodes', {series_id: nx2.dataset.sid}).catch(()=>{});   // 再下一页先让后端缓存详情
+  feedMaybeLoadMore();
+}
+function feedMaybeLoadMore(){ if(!feedMore || feedLoading) return; const pages = feedPages(); const i = feedActive ? pages.indexOf(feedActive) : 0; if(i >= pages.length - 2) feedLoadMore(); }
+function feedRelease(sec){ const v = sec.querySelector('video'); if(!v) return; try{ v.pause(); }catch(_){} try{ if(v.dataset.src){ v.removeAttribute('src'); v.load(); delete v.dataset.src; } }catch(_){} sec.querySelector('.fload').style.display = ''; sec.querySelector('.fload').textContent = '加载中…'; }
+function feedPauseAll(){ feedPages().forEach(p => { const v = p.querySelector('video'); if(v){ try{ v.pause(); }catch(_){} } }); msState(false); keepScreenNow(false); }   // 无条件 pause: 刚 play() 还没生效时 paused 仍是 true, 按 paused 判会漏掉
+function feedResume(){ if(view !== 'feed' || !feedActive) return; const v = feedActive.querySelector('video'); if(v && v.dataset.src && v.paused){ v.play().catch(()=>{}); msState(true); keepScreenNow(true); } }
+function feedGo(d){ const pages = feedPages(); if(!pages.length) return; let i = feedActive ? pages.indexOf(feedActive) : 0; if(i < 0) i = 0; const n = Math.max(0, Math.min(pages.length - 1, i + d)); if(n === i && d > 0){ feedMaybeLoadMore(); return; }   // 已在最后一页还往下: 直接续页(feedActivate 在页不变时会早退, 不会触发续页)
+  fscroll.scrollTo({top: pages[n].offsetTop, behavior: 'auto'}); feedCheckActive(); }   // 直接跳(不出帧的内核里 smooth 滚动永远滚不动), scroll-snap 本来就是一屏一停
+function feedUnmute(){ feedSound = true; fscroll.querySelectorAll('.fmute').forEach(x => x.style.display = 'none'); fscroll.querySelectorAll('video').forEach(v => v.muted = false); }
+function feedToggle(){ if(!feedActive) return; const v = feedActive.querySelector('video'); if(!v || !v.dataset.src) return; if(v.paused) v.play().catch(()=>{}); else v.pause(); }
+async function feedFav(btn, it){ if(!acct || acct.error || !acct.loggedIn){ toast('先在「账号」页登录再收藏'); return; } const on = !btn.classList.contains('on'); try{ await post('/desktop/account/favorite', {series_id: it.series_id, favorite: on}); btn.classList.toggle('on', on); btn.querySelector('span').textContent = on ? '已收藏' : '收藏'; }catch(e){ toast('收藏没成功: ' + (e.message || '服务器没响应')); } }
+function feedStart(refresh){ feedSeq++; feedPauseAll(); fscroll.innerHTML = '<div class="fend floading" style="color:#888">推荐加载中…</div>'; feedCursor = ''; feedMore = true; feedLoading = false; feedActive = null; feedLayout(); feedRenderChips(); feedLoadMore(); }
+function switchTab(v){ const t = document.querySelector('.tab[data-v="' + v + '"]'); if(t) t.click(); }
+// 遥控器/键盘(捕获阶段, 只在刷剧页): ↑↓ 换剧, OK/空格 暂停·继续(第一次顺带开声音), ▶ 焦点到「看全集」, ◀ 焦点回标签栏
+document.addEventListener('keydown', e => {
+  if(view !== 'feed') return;
+  const k = e.key, inInput = e.target && e.target.matches && e.target.matches('input, textarea, select');
+  if(inInput) return;
+  if(k === 'ArrowUp' || k === 'ArrowDown'){ e.preventDefault(); e.stopPropagation(); feedGo(k === 'ArrowUp' ? -1 : 1); return; }
+  if(k === 'Enter' || k === ' ' || k === 'Select' || e.keyCode === 23){
+    const onCtl = e.target && e.target.matches && e.target.matches('.fact, .fchip, .tab');
+    if(onCtl && !(e.target.matches('.tab') && e.target.dataset.v === 'feed')) return;   // 焦点在按钮/其他标签上: 走默认的「OK = 点击」; 焦点在「刷剧」标签本身(电视冷启动默认落点)时 OK 也是暂停/继续, 不重渲染
+    e.preventDefault(); e.stopPropagation(); if(e.repeat) return; feedUnmute(); feedToggle(); return;
+  }
+  if(k === 'ArrowRight'){ e.preventDefault(); e.stopPropagation(); const b = feedActive && feedActive.querySelector('[data-a=play]'); if(b) b.focus(); return; }
+  if(k === 'ArrowLeft'){ e.preventDefault(); e.stopPropagation(); const t = document.querySelector('.tab.on'); if(t) t.focus(); return; }
+}, true);
+document.addEventListener('visibilitychange', () => { if(document.hidden) feedPauseAll(); else if(view === 'feed') setTimeout(feedResume, 300); });
+window.addEventListener('resize', feedLayout);
 
 const modal=document.getElementById('modal'), box=document.getElementById('box');
 let lastOpener = null;   // 打开详情时聚焦的那张卡片/季标签: 关详情时把焦点还给它(遥控器不用从头再找)
@@ -318,7 +475,7 @@ function closeModal(){ if(isCssFs()) exitCssFs(true);
   setInert(behindModal(), false); setInert(aroundPlayer(), false); modal.style.display='none'; playSeq++; fsKick++; openSeq++; curId = null; epDead = false; epRetry = null; epFail = null; stopStall(); curEpIdx = -1; dropPrefetch(); stopDanmaku(); keepScreen(false); msState(false); seasonList = null; nextSeasonPre = null; if(dmHideFn) dmHideFn();   // msState: 这里拆掉 <video> 后它不会再发 pause 事件, 不显式置停的话媒体会话一直显示"在播"
   if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 关页就放开解码器和缓冲(电视的硬解通道有限; 以前关了详情还一直占着)
   try{ if(lastOpener && document.contains(lastOpener) && lastOpener.offsetParent !== null) lastOpener.focus({preventScroll:true}); }catch(e){ document.activeElement && document.activeElement.blur && document.activeElement.blur(); }
-  lastOpener = null; }
+  lastOpener = null; if(view==='feed') feedResume(); }
 modal.onclick = e => { if(e.target===modal) closeModal(); };
 let curEps=[], curId=null, curVid=null, openSeq=0;
 let seasonList = null;      // {sid, list:[{series_id,title,episode_cnt}]} 当前剧的季列表(loadSeasons 顺带存), 跨季连播靠它找"下一季"; 关详情清空
@@ -326,6 +483,7 @@ let nextSeasonPre = null;   // {sid, r} 本季最后一集起播时预取的下�
 let seasonSwitching = false;   // 防重入: ended + 媒体键 + 按钮同时来只切一次
 async function openSeries(sid, title){
   const oseq=++openSeq;   // 快速连点两部剧: 旧剧的 /episodes 响应晚到时丢弃, 否则面板显示 A 的集数却是 B 的 id
+  feedPauseAll();   // 从刷剧页点「看全集」: 先停掉试播(两个 <video> 同时出声 / 占两路解码器)
   if(isCssFs()) exitCssFs(true);   // 全屏中换剧(遥控器焦点曾能跑到后面): 先退全屏, 否则 body.hgfs/窗口全屏卡住
   if(videoEl && !videoEl.paused && typeof videoEl.onpause === 'function'){ try{ videoEl.onpause(); }catch(e){} }   // 换剧前补报进度
   if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 拆掉的 <video> 不会发 pause → 这里显式停
@@ -625,6 +783,7 @@ function exitCssFs(post){ if(playerEl) playerEl.classList.remove('cssfs'); docum
 // 壳的"返回键"统一入口: 逐级退 — 全屏 → 弹幕设置面板 → 详情页; 都没有返回 false 让壳自己退
 window.hgBack = function(){
   if(isCssFs()){ exitCssFs(true); return true; }
+  if(view==='feed' && document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('fact')){ document.activeElement.blur(); return true; }   // 刷剧页: 焦点在右侧操作栏时, 返回 = 收回焦点
   const pop = document.getElementById('dmopt'); if(pop && pop.style.display !== 'none'){ pop.style.display = 'none'; const g = document.getElementById('dmcfg'); if(g) g.focus(); return true; }   // 焦点回齿轮(否则掉到 body)
   if(getComputedStyle(modal).display !== 'none'){ closeModal(); return true; }   // 按实际可见性判断(不靠内联值)
   return false;

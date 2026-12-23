@@ -20,6 +20,9 @@ RestartSec=3
 # 局域网经 OpenResty 进来的请求对后端算回环(共用一个限流桶), 放宽到 600/分钟
 Environment=RATE_PER_MIN=600
 Environment=PYTHONUNBUFFERED=1
+# 媒体按需读取(range)模式: 核心只按 512KB 块向 CDN 取、首字节 ~0.02-1.5s; 默认 full 模式要先把整集(11-27MB)用单连接拉完,
+# 服务器到 CDN 单连接只有 ~2-6Mbps → 首播黑屏 22-48s(12-23 实测)。少数 MP4 布局 range 不支持时核心自动回退 full。
+Environment=HONGGUO_STREAM_MODE=range
 UMask=0077
 PrivateTmp=true
 NoNewPrivileges=true

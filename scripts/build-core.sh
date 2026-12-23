@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="e0f045073215acefb4aacc576a3027127c2c7278"   # 0.2.194 + AI 搜剧匿名设备签名(不带账号 token) c7c65de/e0f0450
+PINNED_COMMIT="3ac967701d8a13f5c4564fea7270b83d960cbbcf"   # 0.2.195(发版号) + AI 搜剧匿名设备签名 c7c65de; core/ 自 e0f0450 无改动
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"

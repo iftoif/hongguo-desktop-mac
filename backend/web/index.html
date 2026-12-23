@@ -929,6 +929,22 @@ let pfTimer = null;     // 起播后延迟预加载的定时器(切集/关面板
 let playSeq = 0;        // playEp 调用序号: await 之后发现过期就放弃, 避免操作已脱离文档的旧 <video>
 let epAbort = null;     // 每集一个 AbortController: 清掉上一集挂的 timeupdate 监听
 function dropPrefetch(){ if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; } if(!pfNext) return; try{ pfNext.el.onplay = pfNext.el.onerror = null; pfNext.el.removeAttribute('src'); pfNext.el.load(); pfNext.el.remove(); }catch(e){} pfNext = null; }
+// ---- 切集不黑屏(电视走换源路径时): 换源前把当前画面截到 canvas 盖在视频上, 新集出第一帧(onplaying)再撤 ----
+let frameCv = null;
+function coverLastFrame(v){
+  try{
+    if(!v || v.readyState < 2 || !v.videoWidth || !v.parentElement) return null;   // 还没有可截的画面(首集/刚出错)
+    hideLastFrame();
+    const host = v.parentElement, cv = document.createElement('canvas'); cv.className = 'lastframe';
+    cv.width = v.videoWidth; cv.height = v.videoHeight;
+    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);   // 同源 /stream, 不会被 taint; 只画不读回
+    const r = v.getBoundingClientRect(), hr = host.getBoundingClientRect();
+    cv.style.cssText = `position:absolute;left:${r.left - hr.left}px;top:${r.top - hr.top}px;width:${r.width}px;height:${r.height}px;object-fit:contain;background:#000;z-index:1;pointer-events:none`;
+    host.insertBefore(cv, v.nextSibling);   // 紧跟 video 之上、弹幕/提示之下
+    frameCv = cv; return cv;
+  }catch(_){ return null; }
+}
+function hideLastFrame(){ if(frameCv){ try{ frameCv.remove(); }catch(_){} frameCv = null; } }
 function warmStream(sid, vid){   // 服务端预热: 2 字节 Range 让核心把这一集解析+解密进缓存(首次 ~1s), 真正切集时只剩 /play 的 ~0.4s; 不占解码器, 不多打上游
   if(!sid || !vid) return; try{ fetch(API+'/stream'+q({series_id:sid, vid, quality:QUALITY}), {headers:{Range:'bytes=0-1'}, cache:'no-store'}).then(r => r.arrayBuffer()).catch(()=>{}); }catch(_){}
 }
@@ -986,7 +1002,7 @@ async function playEp(idx, resumePos, auto){
     } else if(pfNext) dropPrefetch();   // 预加载的那一集和这次要播的对不上(解析期间它出错了/地址变了): 别把隐藏的 <video> 留在页面里占着解码器
     // 预加载过的下一集: src 已经是这一集(精确匹配)且没出错 → 不换源, 已缓冲的数据直接可用; 否则一律换源(重试点同一集也会重新加载)
     const sameSrc = !!(adopted && vid && !v.error && srcIs(v, sid, vid, QUALITY));   // 这次不换源(预加载的数据直接用)
-    if(!sameSrc){ v.src = stream; }
+    if(!sameSrc){ coverLastFrame(v); v.src = stream; }   // 换源会清掉当前画面: 先用最后一帧盖住, 新集出帧再撤(切集不黑屏)
     delete v.dataset.pf; epRetry = () => retryVideo(v); epPosT = resumePos > 0 ? resumePos : 0;   // 新的一集: 位置重新记(从「继续播放」的位置起算)
     // 看门狗只认「还是采用的那条流、元素还在页面里、没报媒体错误」: 这 10 秒里用户换了清晰度/点了别的地址、或这条流自己报错(走的是出错重试那条路), 都不算「这台内核不喜欢两个 <video>」, 别冤枉着把预加载永久关掉
     if(adopted) setTimeout(() => { if(!adoptedOk && seq === playSeq && v === videoEl && v.isConnected && !bgStop() && !v.paused && !v.error && srcIs(v, sid, vid, QUALITY)){ pfOff(true); retryVideo(v, 0); } }, 6000);   // 采用预加载的元素 6 秒还没播起来(用户自己按了暂停/退到后台的不算): 这台内核大概率不喜欢同时有两个 <video> → 先记成实锤, 这次直接换源重载
@@ -1009,7 +1025,7 @@ async function playEp(idx, resumePos, auto){
     });
     // 播放出错: 先自动重试一次(换源重载), 还不行才报错。报错写在画面上的浮层: 全屏时下面那行 #pinfo 被画面盖住看不见
     let errTried = false;
-    const failFinal = why => { epDead = true; const at = Math.max(Math.floor(v.currentTime || 0), Math.floor(epPosT)); epRetry = () => playEp(idx, at, true);
+    const failFinal = why => { hideLastFrame(); epDead = true; const at = Math.max(Math.floor(v.currentTime || 0), Math.floor(epPosT)); epRetry = () => playEp(idx, at, true);
       try{ v.pause(); }catch(_){} keepScreen(false); msState(false);   // 「卡住」那种失败元素还挂着"在播"状态: 显式停掉(不然网络自己回来会在提示底下接着放), 常亮/媒体会话一起复位   // 画面上按 OK = 重新解析这一集(换了清晰度也跟得上), 从出错的位置接着放
       pmsg('第'+idx+'集 · 播放失败: 按 OK 再试一次; 或按返回键退出全屏后重新点这一集 / 换个清晰度'); pinfo('播放失败: ' + why + '(核心可能仍在解析, 几秒后重试或点集号)'); };
     epFail = failFinal; stallN = 0; stallMs = 0; stallT = -1; if(!stallTimer) stallTimer = setInterval(stallTick, 2000);   // 这一集交给看门狗看着(关详情/换剧时停)
@@ -1021,7 +1037,7 @@ async function playEp(idx, resumePos, auto){
         setTimeout(() => { if(seq !== playSeq || v !== videoEl || !v.error) return; if(bgStop()) failFinal(why); else retryVideo(v, Math.max(Math.floor(v.currentTime || 0), Math.floor(epPosT))); }, 2000); return; }   // 这 2 秒里用户按 OK 救回来了(v.error 没了)就不重载
       failFinal(why);
     };
-    v.onplaying=()=>{ if(seq !== playSeq || v !== videoEl) return; pmsg(''); adoptedOk = true; epDead = false; errTried = false; if(adopted) pfOK();   // 上一集/旧元素晚到的 playing 不许把这一集的"播放失败"擦掉
+    v.onplaying=()=>{ if(seq !== playSeq || v !== videoEl) return; hideLastFrame(); pmsg(''); adoptedOk = true; epDead = false; errTried = false; if(adopted) pfOK();   // 上一集/旧元素晚到的 playing 不许把这一集的"播放失败"擦掉
       if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; }
       const nx = nextIdx(idx);
       if(nx!==null){

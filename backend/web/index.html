@@ -453,7 +453,12 @@ async function feedActivate(sec){
 function feedMaybeLoadMore(){ if(!feedMore || feedLoading) return; const pages = feedPages(); const i = feedActive ? pages.indexOf(feedActive) : 0; if(i >= pages.length - 2) feedLoadMore(); }
 function feedRelease(sec){ const v = sec.querySelector('video'); if(!v) return; try{ v.pause(); }catch(_){} try{ if(v.dataset.src){ v.removeAttribute('src'); v.load(); delete v.dataset.src; } }catch(_){} sec.querySelector('.fload').style.display = ''; sec.querySelector('.fload').textContent = '加载中…'; }
 function feedPauseAll(){ feedSuspended = true; feedPages().forEach(p => { const v = p.querySelector('video'); if(v){ try{ v.pause(); }catch(_){} } }); msState(false); keepScreenNow(false); }   // 无条件 pause: 刚 play() 还没生效时 paused 仍是 true, 按 paused 判会漏掉
-function feedResume(){ feedSuspended = false; if(view !== 'feed' || !feedActive || modalOpen()) return; const v = feedActive.querySelector('video'); if(v && v.dataset.src && v.paused){ v.play().catch(()=>{}); msState(true); keepScreenNow(true); } }
+function feedResume(){ feedSuspended = false; if(view !== 'feed' || !feedActive || modalOpen()) return; const sec = feedActive, v = sec.querySelector('video'); if(!v) return;
+  if(!v.dataset.src){   // 进详情时释放过解码器: 重新取地址、起播, 顺带把下一页也备好
+    const pages = feedPages(), i = pages.indexOf(sec), nx = pages[i+1];
+    feedPrepare(sec).then(ok => { if(!ok || feedActive !== sec || view !== 'feed' || modalOpen()) return; sec.querySelector('.fload').style.display = 'none'; v.muted = !feedSound; v.play().catch(()=>{}); msState(true); keepScreenNow(true); if(nx) feedPrepare(nx).catch(()=>{}); }).catch(()=>{}); return; }
+  if(v.paused){ v.play().catch(()=>{}); } msState(true); keepScreenNow(true); }
+function feedReleaseAll(){ feedPages().forEach(feedRelease); }
 function feedGo(d){ const pages = feedPages(); if(!pages.length) return; let i = feedActive ? pages.indexOf(feedActive) : 0; if(i < 0) i = 0; const n = Math.max(0, Math.min(pages.length - 1, i + d)); if(n === i && d > 0){ feedMaybeLoadMore(); return; }   // 已在最后一页还往下: 直接续页(feedActivate 在页不变时会早退, 不会触发续页)
   fscroll.scrollTo({top: pages[n].offsetTop, behavior: 'auto'}); feedCheckActive(); }   // 直接跳(不出帧的内核里 smooth 滚动永远滚不动), scroll-snap 本来就是一屏一停
 function feedUnmute(){ feedSound = true; fscroll.querySelectorAll('.fmute').forEach(x => x.style.display = 'none'); fscroll.querySelectorAll('video').forEach(v => v.muted = false); try{ localStorage.hqfsound = '1'; }catch(_){} }
@@ -505,7 +510,7 @@ let nextSeasonPre = null;   // {sid, r} 本季最后一集起播时预取的下�
 let seasonSwitching = false;   // 防重入: ended + 媒体键 + 按钮同时来只切一次
 async function openSeries(sid, title){
   const oseq=++openSeq;   // 快速连点两部剧: 旧剧的 /episodes 响应晚到时丢弃, 否则面板显示 A 的集数却是 B 的 id
-  feedPauseAll();   // 从刷剧页点「看全集」: 先停掉试播(两个 <video> 同时出声 / 占两路解码器)
+  feedPauseAll(); feedReleaseAll();   // 从刷剧页点「看全集」: 停掉试播并把刷剧的 <video src> 全释放——当前页+预备页各占一路解码器, 和详情播放器+预加载元素抢电视/iPad 的硬解通道, 预加载起播慢会被播放器看门狗误判成"这台内核不适合预加载"而永久关掉
   if(isCssFs()) exitCssFs(true);   // 全屏中换剧(遥控器焦点曾能跑到后面): 先退全屏, 否则 body.hgfs/窗口全屏卡住
   if(videoEl && !videoEl.paused && typeof videoEl.onpause === 'function'){ try{ videoEl.onpause(); }catch(e){} }   // 换剧前补报进度
   if(videoEl){ try{ videoEl.onpause = videoEl.ontimeupdate = videoEl.onended = null; videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }catch(e){} }   // 拆掉的 <video> 不会发 pause → 这里显式停
@@ -715,6 +720,7 @@ function stallTick(){   // 每 2 秒看一眼正在播的这集: 没暂停、没
 }
 let epDead = false, epRetry = null;   // epDead: 当前这集没播起来(拿不到播放地址 / 地址出错重试后仍失败); epRetry: 该怎么重来(重新解析这一集, 带上出错时的位置)
 function bgStop(){ try{ return !!(window.HGAndroid && document.hidden); }catch(_){ return false; } }   // 只针对电视壳: 退到后台(按过 HOME)就不在后台起播/重载。网页、苹果 App 的后台标签页照旧连播, 不受影响
+try{ if(localStorage.hqpfreset !== '2'){ localStorage.removeItem('hqpfoff'); localStorage.removeItem('hqpfs'); localStorage.hqpfreset = '2'; } }catch(_){}   // 刷剧页曾让详情的预加载被看门狗误判关掉(见 openSeries), 一次性清掉旧判决
 function pfOff(hard){   // 记下「这台设备的内核不适合预加载下一集」。以前出一次错就永久关: 服务器偶发 502、网络抖一下也会把预加载永久关掉
   let st = {}; try{ st = JSON.parse(localStorage.hqpfs || '{}') || {}; }catch(_){}
   st.n = hard ? 9 : (Number(st.n) || 0) + 1; st.at = Date.now();   // hard: 采用预加载元素后 10 秒都没播起来(实锤); 单次流出错只记一笔, 两笔才关

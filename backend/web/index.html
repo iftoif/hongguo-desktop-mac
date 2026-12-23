@@ -120,6 +120,8 @@
   .fload { position:absolute; left:0; right:0; top:50%; text-align:center; color:#bbb; font-size:14px; }
   .fend { position:relative; height:100%; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; color:#aaa; font-size:15px; }
   .fend button { font-size:15px; }
+  /* 原生控件在画面中间的大播放键(切集加载中/暂停时闪出来): 页面有自己的 OK=暂停/继续, 它只会碍眼。安卓 WebView/Chrome 认这两个伪元素 */
+  video::-webkit-media-controls-overlay-play-button, video::-webkit-media-controls-start-playback-button { display:none !important; }
 </style>
 </head>
 <body>
@@ -303,7 +305,7 @@ function renderSub(){
     if(fscroll.querySelector('.fpage')) feedResume(); else feedStart(false);
     return;
   }
-  feedEl.style.display='none'; sub.style.display=''; grid.style.display=''; feedPauseAll();
+  feedEl.style.display='none'; sub.style.display=''; grid.style.display=''; feedPauseAll(); feedReleaseAll();   // 离开刷剧页把解码器全让出来: 别的 tab 开详情时刷剧的 <video src> 还占着电视的硬解通道
   if(view==='search'){
     sub.innerHTML = `<select id="smode" title="按剧名搜, 或按剧情描述让 AI 找剧"><option value="name">按剧名</option><option value="ai">按剧情找剧</option></select><input id="qq" placeholder="输入剧名" style="flex:1;min-width:200px"><button onclick="doSearch()">搜索</button><div id="aisum" style="flex-basis:100%;color:#bbb;font-size:13px;display:none"></div>`;
     document.getElementById('smode').onchange = e => { document.getElementById('qq').placeholder = e.target.value==='ai' ? '描述你想看的剧情, 如: 女主重生复仇 短剧' : '输入剧名'; };
@@ -420,6 +422,7 @@ async function feedPrepare(sec){   // 取首集 vid 并挂 src(不播放); 返�
   const v = sec.querySelector('video');
   if(v.dataset.src) return true;
   const eps = await get('/episodes', {series_id: sec.dataset.sid});
+  if(feedStopped()) return false;   // 取地址期间进了详情/切走了: 别再把 src 挂回去占解码器
   const list = eps.episodes || [];
   if(!list.length) return false;
   sec.dataset.vid = list[0].vid;
@@ -720,7 +723,7 @@ function stallTick(){   // 每 2 秒看一眼正在播的这集: 没暂停、没
 }
 let epDead = false, epRetry = null;   // epDead: 当前这集没播起来(拿不到播放地址 / 地址出错重试后仍失败); epRetry: 该怎么重来(重新解析这一集, 带上出错时的位置)
 function bgStop(){ try{ return !!(window.HGAndroid && document.hidden); }catch(_){ return false; } }   // 只针对电视壳: 退到后台(按过 HOME)就不在后台起播/重载。网页、苹果 App 的后台标签页照旧连播, 不受影响
-try{ if(localStorage.hqpfreset !== '2'){ localStorage.removeItem('hqpfoff'); localStorage.removeItem('hqpfs'); localStorage.hqpfreset = '2'; } }catch(_){}   // 刷剧页曾让详情的预加载被看门狗误判关掉(见 openSeries), 一次性清掉旧判决
+try{ if(localStorage.hqpfreset !== '3'){ localStorage.removeItem('hqpfoff'); localStorage.removeItem('hqpfs'); localStorage.hqpfreset = '3'; } }catch(_){}   // 刷剧页曾让详情的预加载被看门狗误判关掉(见 openSeries), 一次性清掉旧判决
 function pfOff(hard){   // 记下「这台设备的内核不适合预加载下一集」。以前出一次错就永久关: 服务器偶发 502、网络抖一下也会把预加载永久关掉
   let st = {}; try{ st = JSON.parse(localStorage.hqpfs || '{}') || {}; }catch(_){}
   st.n = hard ? 9 : (Number(st.n) || 0) + 1; st.at = Date.now();   // hard: 采用预加载元素后 10 秒都没播起来(实锤); 单次流出错只记一笔, 两笔才关
@@ -728,6 +731,7 @@ function pfOff(hard){   // 记下「这台设备的内核不适合预加载下�
 }
 function pfOK(){ try{ localStorage.removeItem('hqpfs'); }catch(_){} }   // 采用预加载元素真的播起来了: 之前记的那一笔清掉
 function pfAllowed(){   // 关过预加载的, 14 天后再给一次机会(换过网络、服务器更新后可能就好了; 再不行看门狗会再关 14 天)
+  if(window.HGAndroid) return false;   // 电视壳: 这台内核采用隐藏 <video> 起不来(看门狗 10 秒才回退, 比直接换源还卡, 12-23 实测), 只走服务端预热
   try{ const t = Number(localStorage.hqpfoff || 0) || 0; if(!t) return true;
     if(Date.now() - t > 14 * 86400000){ localStorage.removeItem('hqpfoff'); localStorage.removeItem('hqpfs'); return true; } return false; }catch(_){ return true; }
 }
@@ -925,6 +929,9 @@ let pfTimer = null;     // 起播后延迟预加载的定时器(切集/关面板
 let playSeq = 0;        // playEp 调用序号: await 之后发现过期就放弃, 避免操作已脱离文档的旧 <video>
 let epAbort = null;     // 每集一个 AbortController: 清掉上一集挂的 timeupdate 监听
 function dropPrefetch(){ if(pfTimer){ clearTimeout(pfTimer); pfTimer = null; } if(!pfNext) return; try{ pfNext.el.onplay = pfNext.el.onerror = null; pfNext.el.removeAttribute('src'); pfNext.el.load(); pfNext.el.remove(); }catch(e){} pfNext = null; }
+function warmStream(sid, vid){   // 服务端预热: 2 字节 Range 让核心把这一集解析+解密进缓存(首次 ~1s), 真正切集时只剩 /play 的 ~0.4s; 不占解码器, 不多打上游
+  if(!sid || !vid) return; try{ fetch(API+'/stream'+q({series_id:sid, vid, quality:QUALITY}), {headers:{Range:'bytes=0-1'}, cache:'no-store'}).then(r => r.arrayBuffer()).catch(()=>{}); }catch(_){}
+}
 function prefetchNext(idx){
   if(!pfAllowed()) return;   // 这台设备上"采用预加载的下一集"出过问题(见 playEp): 不再预加载, 换集时现加载
   if(pfNext && pfNext.idx === idx && pfNext.seriesId === curId && pfNext.quality === QUALITY) return;
@@ -982,7 +989,7 @@ async function playEp(idx, resumePos, auto){
     if(!sameSrc){ v.src = stream; }
     delete v.dataset.pf; epRetry = () => retryVideo(v); epPosT = resumePos > 0 ? resumePos : 0;   // 新的一集: 位置重新记(从「继续播放」的位置起算)
     // 看门狗只认「还是采用的那条流、元素还在页面里、没报媒体错误」: 这 10 秒里用户换了清晰度/点了别的地址、或这条流自己报错(走的是出错重试那条路), 都不算「这台内核不喜欢两个 <video>」, 别冤枉着把预加载永久关掉
-    if(adopted) setTimeout(() => { if(!adoptedOk && seq === playSeq && v === videoEl && v.isConnected && !bgStop() && !v.paused && !v.error && srcIs(v, sid, vid, QUALITY)){ pfOff(true); retryVideo(v, 0); } }, 10000);   // 采用预加载的元素 10 秒还没播起来(用户自己按了暂停/退到后台的不算): 这台内核大概率不喜欢同时有两个 <video> → 先记成实锤, 这次直接换源重载
+    if(adopted) setTimeout(() => { if(!adoptedOk && seq === playSeq && v === videoEl && v.isConnected && !bgStop() && !v.paused && !v.error && srcIs(v, sid, vid, QUALITY)){ pfOff(true); retryVideo(v, 0); } }, 6000);   // 采用预加载的元素 6 秒还没播起来(用户自己按了暂停/退到后台的不算): 这台内核大概率不喜欢同时有两个 <video> → 先记成实锤, 这次直接换源重载
     fsKick++;   // 新的一集: 之前的全屏看门狗作废
     v.onplay = ()=>{ watchResume(v); keepScreen(true); };   // 每次起播(含用户按恢复)都盯 2 秒: 没新帧就自愈; 播放中屏幕不休眠
     try{ v.playbackRate = RATE; }catch(_){}   // 倍速跟随记忆(切集/换元素后也要重新套上)
@@ -1019,7 +1026,7 @@ async function playEp(idx, resumePos, auto){
       const nx = nextIdx(idx);
       if(nx!==null){
         // 起播 4 秒后开始预加载下一集(整集 ≈9MB, 局域网瞬间; 不与当前集争带宽)
-        pfTimer = setTimeout(()=>{ pfTimer = null; if(seq === playSeq && curId === sid) prefetchNext(nx); }, 4000);
+        pfTimer = setTimeout(()=>{ pfTimer = null; if(seq !== playSeq || curId !== sid) return; const ep2 = curEps.find(e=>Number(e.index)===nx); if(ep2 && ep2.vid) warmStream(sid, ep2.vid); if(pfAllowed()) prefetchNext(nx); else if(pfNext) dropPrefetch(); }, 4000);
       } else preNextSeason(sid); };   // 本季最后一集: 先把下一季的分集拉下来
     v.onended=()=>{ if(seq === playSeq){ const nx = nextIdx(idx); if(nx!==null) playEp(nx); else playNextSeason(); } };
     curVid = vid || null; if(vid) startDanmaku(vid);

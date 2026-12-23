@@ -104,6 +104,7 @@
   .fchip:focus,.fact:focus { outline:2px solid #fff; outline-offset:1px; }
   #fscroll { position:absolute; left:0; right:0; top:0; bottom:0; overflow-y:scroll; scroll-snap-type:y mandatory; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; scrollbar-width:none; }
   #fscroll::-webkit-scrollbar { display:none; }
+  #fscroll:focus { outline:none; }
   .fpage { position:relative; height:100%; scroll-snap-align:start; scroll-snap-stop:always; background:#000; overflow:hidden; }
   .fpage video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
   .fshade { position:absolute; left:0; right:0; bottom:0; height:45%; background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.85)); pointer-events:none; }
@@ -138,7 +139,7 @@
 
 <div class="sub" id="sub"></div>
 <div class="grid" id="grid"></div>
-<div id="feed" style="display:none"><div id="fch"></div><div id="fscroll"></div></div>
+<div id="feed" style="display:none"><div id="fch"></div><div id="fscroll" tabindex="-1"></div></div>
 
 <div id="modal" style="display:none"><div class="box" id="box"></div></div>
 
@@ -460,19 +461,31 @@ function feedToggle(){ if(!feedActive) return; const v = feedActive.querySelecto
 async function feedFav(btn, it){ if(!acct || acct.error || !acct.loggedIn){ toast('先在「账号」页登录再收藏'); return; } const on = !btn.classList.contains('on'); try{ await post('/desktop/account/favorite', {series_id: it.series_id, favorite: on}); btn.classList.toggle('on', on); btn.querySelector('span').textContent = on ? '已收藏' : '收藏'; }catch(e){ toast('收藏没成功: ' + (e.message || '服务器没响应')); } }
 function feedStart(refresh){ feedSeq++; feedPauseAll(); feedSuspended = false; fscroll.innerHTML = '<div class="fend floading" style="color:#888">推荐加载中…</div>'; feedCursor = ''; feedMore = true; feedLoading = false; feedActive = null; feedLayout(); feedRenderChips(); feedLoadMore(); }
 function switchTab(v){ const t = document.querySelector('.tab[data-v="' + v + '"]'); if(t) t.click(); }
-// 遥控器/键盘(捕获阶段, 只在刷剧页): ↑↓ 换剧, OK/空格 暂停·继续(第一次顺带开声音), ▶ 焦点到「看全集」, ◀ 焦点回标签栏
+// 遥控器/键盘(捕获阶段, 只在刷剧页且详情没开)。原则: 焦点落在控件上(标签/频道/右侧按钮)时方向键一律交给系统原生焦点导航,
+// 否则顶上那排标签左右选不中; 只有焦点在刷剧区(滚动容器本身, 从标签栏按 ↓ 进来)时 ↑↓ 才是换剧, → 到「看全集」。
+function feedFocusArea(){ try{ fscroll.focus({preventScroll:true}); }catch(_){} }
 document.addEventListener('keydown', e => {
-  if(view !== 'feed') return;
-  const k = e.key, inInput = e.target && e.target.matches && e.target.matches('input, textarea, select');
-  if(inInput) return;
-  if(k === 'ArrowUp' || k === 'ArrowDown'){ e.preventDefault(); e.stopPropagation(); feedGo(k === 'ArrowUp' ? -1 : 1); return; }
-  if(k === 'Enter' || k === ' ' || k === 'Select' || e.keyCode === 23){
-    const onCtl = e.target && e.target.matches && e.target.matches('.fact, .fchip, .tab');
-    if(onCtl && !(e.target.matches('.tab') && e.target.dataset.v === 'feed')) return;   // 焦点在按钮/其他标签上: 走默认的「OK = 点击」; 焦点在「刷剧」标签本身(电视冷启动默认落点)时 OK 也是暂停/继续, 不重渲染
-    e.preventDefault(); e.stopPropagation(); if(e.repeat) return; const cv = feedActive && feedActive.querySelector('video'); if(cv && cv.muted) feedUnmute(); else feedToggle(); return;
+  if(view !== 'feed' || modalOpen()) return;
+  const k = e.key, el = document.activeElement, is = s => !!(el && el.matches && el.matches(s));
+  if(is('input, textarea, select, a[href], .close, .card, .ep, .sn') || (is('button') && !is('.fact'))) return;   // 其他控件(含普通按钮): 全部原生; 右侧 .fact 也是 <button>, 但它有自己的规则
+  const onTab = is('.tab'), onChip = is('.fchip'), onFact = is('.fact'), inArea = !el || el === document.body || el === fscroll;
+  const stop = () => { e.preventDefault(); e.stopPropagation(); };
+  if(k === 'ArrowLeft' || k === 'ArrowRight'){
+    if(onTab || onChip) return;                                                   // 顶上两排左右: 原生焦点移动
+    if(onFact){ if(k === 'ArrowLeft'){ stop(); feedFocusArea(); } return; }       // 右侧按钮上 ◀ = 回刷剧区; ▶ 原生
+    if(inArea && k === 'ArrowRight'){ stop(); const b = feedActive && feedActive.querySelector('[data-a=play]'); if(b) b.focus({preventScroll:true}); }   // 刷剧区 ▶ = 到「看全集」
+    return;
   }
-  if(k === 'ArrowRight'){ e.preventDefault(); e.stopPropagation(); const b = feedActive && feedActive.querySelector('[data-a=play]'); if(b) b.focus(); return; }
-  if(k === 'ArrowLeft'){ e.preventDefault(); e.stopPropagation(); const t = document.querySelector('.tab.on'); if(t) t.focus(); return; }
+  if(k === 'ArrowUp' || k === 'ArrowDown'){
+    if(onTab || onChip){ if(k === 'ArrowDown'){ stop(); feedFocusArea(); } return; }   // 从标签/频道按 ↓ 进入刷剧区; ↑ 原生
+    if(onFact) return;                                                            // 右侧按钮上下: 原生(看全集/收藏/跳过之间)
+    if(inArea){ stop(); if(k === 'ArrowDown'){ feedGo(1); } else { const pages = feedPages(); if(!feedActive || feedActive === pages[0]){ const t = document.querySelector('.tab.on'); if(t) t.focus(); } else feedGo(-1); } }   // 第一页再 ↑ = 回标签栏
+    return;
+  }
+  if(k === 'Enter' || k === ' ' || k === 'Select' || e.keyCode === 23){
+    if((onTab && el.dataset.v !== 'feed') || onChip || onFact) return;            // 控件上 OK = 原生点击; 「刷剧」标签本身(电视冷启动落点)除外
+    stop(); if(e.repeat) return; const cv = feedActive && feedActive.querySelector('video'); if(cv && cv.muted) feedUnmute(); else feedToggle(); return;
+  }
 }, true);
 document.addEventListener('visibilitychange', () => { if(document.hidden) feedPauseAll(); else if(view === 'feed') setTimeout(feedResume, 300); });
 window.addEventListener('resize', feedLayout);

@@ -1,0 +1,14 @@
+[Unit]
+Description=hongguo CDN 首播耗时采样(每 15 分钟拉一部没人点过的剧的首集, 记录耗时/边缘 IP; 只读, 48h 后自停)
+After=network-online.target hongguo-core.service
+Wants=hongguo-core.service
+
+[Service]
+Type=oneshot
+User=aaron
+ExecStart=/usr/bin/python3 /opt/hongguo/tools/cdn_sample.py
+TimeoutStartSec=20min
+# 采样期间不要被 systemd 的 CPU/IO 策略影响, 也不要拿额外权限
+Nice=10
+PrivateTmp=true
+NoNewPrivileges=true

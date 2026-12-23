@@ -1,0 +1,11 @@
+[Unit]
+Description=每 15 分钟跑一次 hongguo CDN 首播耗时采样(48h 研究, 之后 disable 掉)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

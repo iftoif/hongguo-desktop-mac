@@ -1,0 +1,382 @@
+diff --git a/core/cmd/hongguotv/minireel.go b/core/cmd/hongguotv/minireel.go
+index a79f900..8c76f96 100644
+--- a/core/cmd/hongguotv/minireel.go
++++ b/core/cmd/hongguotv/minireel.go
+@@ -33,6 +33,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ )
+ 
+@@ -2063,24 +2064,40 @@ func chooseMiniReelOption(options []miniReelOption) miniReelOption {
+ 	return best
+ }
+ 
+-func downloadMiniReelMedia(ctx context.Context, target, path string) (err error) {
+-	defer func() { err = playbackDownloadError(err) }()
++// fusion 0008: 整集下载改「并行分块 Range」。
++// 线上实测(12-23): 晚高峰 CDN 边缘对单连接长响应限速到 2-6Mbps(20MB 要 30-48s), 同一服务器同时段
++// 512KB 的 Range 请求能跑 150+Mbps —— 限速是按请求算的, 不是按连接/带宽。所以当首个 GET 的响应头表明
++// 上游支持 Range(bytes) 且已知长度 ≥ 4MB 时, 放弃这条长响应, 改用 6 路并发的 512KB 分块; 任何一块不
++// 合预期(非 206 / Content-Range 不符 / 截断 / If-Range 失配) 都整体回退到原来的单连接整段下载, 行为不变。
++// 小文件、没有 Content-Length(chunked)、不支持 Range 的上游仍走原路径(测试里按请求计数/只关一次 channel
++// 的用例都落在这条路径上)。
++const (
++	miniReelSplitChunk    = int64(512 << 10)
++	miniReelSplitMinBytes = int64(4 << 20)
++	miniReelSplitWorkers  = 6
++)
++
++func miniReelMediaRequest(ctx context.Context, target string, extra map[string]string) (*http.Request, error) {
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
+ 	req.Header.Set("User-Agent", miniReelAppUA)
+ 	req.Header.Set("Accept-Encoding", "identity")
+ 	req.Header.Set("Referer", "https://novel.snssdk.com/")
+ 	req.Header.Set("Origin", "https://novel.snssdk.com")
+-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+-	if err != nil {
+-		return err
+-	}
+-	defer resp.Body.Close()
+-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+-		return &playbackPreparationError{diagnostic: playbackPreparationDiagnostic{Code: "MEDIA_DOWNLOAD_HTTP", Stage: "media_download", HTTPStatus: &resp.StatusCode}, cause: fmt.Errorf("media HTTP %d", resp.StatusCode)}
++	for k, v := range extra {
++		req.Header.Set(k, v)
+ 	}
++	return req, nil
++}
++
++func miniReelMediaHTTPError(status int) error {
++	return &playbackPreparationError{diagnostic: playbackPreparationDiagnostic{Code: "MEDIA_DOWNLOAD_HTTP", Stage: "media_download", HTTPStatus: &status}, cause: fmt.Errorf("media HTTP %d", status)}
++}
++
++func downloadMiniReelMedia(ctx context.Context, target, path string) (err error) {
++	defer func() { err = playbackDownloadError(err) }()
+ 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+ 	if err != nil {
+ 		return err
+@@ -2091,8 +2108,8 @@ func downloadMiniReelMedia(ctx context.Context, target, path string) (err error)
+ 			_ = os.Remove(path)
+ 		}
+ 	}()
+-	reader := io.LimitReader(resp.Body, miniReelMaxBytes+1)
+-	n, err := io.Copy(file, reader)
++	client := &http.Client{Timeout: 90 * time.Second}
++	n, err := downloadMiniReelInto(ctx, client, target, file)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -2108,6 +2125,144 @@ func downloadMiniReelMedia(ctx context.Context, target, path string) (err error)
+ 	return file.Sync()
+ }
+ 
++func downloadMiniReelInto(ctx context.Context, client *http.Client, target string, file *os.File) (int64, error) {
++	req, err := miniReelMediaRequest(ctx, target, nil)
++	if err != nil {
++		return 0, err
++	}
++	resp, err := client.Do(req)
++	if err != nil {
++		return 0, err
++	}
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		resp.Body.Close()
++		return 0, miniReelMediaHTTPError(resp.StatusCode)
++	}
++	// 上游支持 Range 且已知长度: 长响应大概率被边缘限速, 改并行分块
++	if resp.Header.Get("Accept-Ranges") == "bytes" && resp.ContentLength >= miniReelSplitMinBytes && resp.ContentLength <= miniReelMaxBytes {
++		total, etag := resp.ContentLength, strings.TrimSpace(resp.Header.Get("ETag"))
++		resp.Body.Close()
++		n, splitErr := downloadMiniReelChunks(ctx, client, target, file, total, etag)
++		if splitErr == nil {
++			return n, nil
++		}
++		if ctx.Err() != nil {
++			return 0, ctx.Err()
++		}
++		log.Printf("[minireel] parallel media download failed (%v), falling back to single request", splitErr)
++		if err := file.Truncate(0); err != nil {
++			return 0, err
++		}
++		if _, err := file.Seek(0, io.SeekStart); err != nil {
++			return 0, err
++		}
++		req, err = miniReelMediaRequest(ctx, target, nil)
++		if err != nil {
++			return 0, err
++		}
++		resp, err = client.Do(req)
++		if err != nil {
++			return 0, err
++		}
++		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++			resp.Body.Close()
++			return 0, miniReelMediaHTTPError(resp.StatusCode)
++		}
++	}
++	defer resp.Body.Close()
++	return io.Copy(file, io.LimitReader(resp.Body, miniReelMaxBytes+1))
++}
++
++func downloadMiniReelChunks(ctx context.Context, client *http.Client, target string, file *os.File, total int64, etag string) (int64, error) {
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	chunks := (total + miniReelSplitChunk - 1) / miniReelSplitChunk
++	workers := int(miniReelSplitWorkers)
++	if int64(workers) > chunks {
++		workers = int(chunks)
++	}
++	jobs := make(chan int64)
++	var written atomic.Int64
++	var firstErr error
++	var errOnce sync.Once
++	fail := func(err error) {
++		errOnce.Do(func() { firstErr = err; cancel() })
++	}
++	var wg sync.WaitGroup
++	for w := 0; w < workers; w++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for idx := range jobs {
++				start := idx * miniReelSplitChunk
++				end := start + miniReelSplitChunk - 1
++				if end >= total {
++					end = total - 1
++				}
++				extra := map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", start, end)}
++				if etag != "" {
++					extra["If-Range"] = etag
++				}
++				req, err := miniReelMediaRequest(ctx, target, extra)
++				if err != nil {
++					fail(err)
++					return
++				}
++				resp, err := client.Do(req)
++				if err != nil {
++					fail(err)
++					return
++				}
++				if resp.StatusCode != http.StatusPartialContent {
++					resp.Body.Close()
++					fail(miniReelMediaHTTPError(resp.StatusCode))
++					return
++				}
++				cs, ce, cl, ok := parseMiniReelContentRange(resp.Header.Get("Content-Range"))
++				if !ok || cs != start || ce != end || cl != total {
++					resp.Body.Close()
++					fail(fmt.Errorf("media chunk %d range mismatch", idx))
++					return
++				}
++				data, err := io.ReadAll(io.LimitReader(resp.Body, end-start+2))
++				resp.Body.Close()
++				if err != nil {
++					fail(err)
++					return
++				}
++				if int64(len(data)) != end-start+1 {
++					fail(fmt.Errorf("media chunk %d truncated", idx))
++					return
++				}
++				if _, err := file.WriteAt(data, start); err != nil {
++					fail(err)
++					return
++				}
++				written.Add(int64(len(data)))
++			}
++		}()
++	}
++	go func() {
++		defer close(jobs)
++		for i := int64(0); i < chunks; i++ {
++			select {
++			case jobs <- i:
++			case <-ctx.Done():
++				return
++			}
++		}
++	}()
++	wg.Wait()
++	if firstErr != nil {
++		return 0, firstErr
++	}
++	n := written.Load()
++	if n != total {
++		return 0, fmt.Errorf("media chunks incomplete: %d/%d", n, total)
++	}
++	return n, nil
++}
++
+ type mp4Box struct {
+ 	Start   int
+ 	Size    int
+diff --git a/core/cmd/hongguotv/minireel_parallel_download_test.go b/core/cmd/hongguotv/minireel_parallel_download_test.go
+new file mode 100644
+index 0000000..c60a9b4
+--- /dev/null
++++ b/core/cmd/hongguotv/minireel_parallel_download_test.go
+@@ -0,0 +1,157 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"testing"
++)
++
++// fusion 0008: 整集下载在「上游支持 Range + 已知长度 ≥ 4MB」时改并行分块, 否则保持单连接整段。
++
++func parallelDownloadPayload() []byte {
++	data := make([]byte, 5<<20+777) // 5MB 多一点, 不是 chunk 的整数倍
++	for i := range data {
++		data[i] = byte(i*31 + 7)
++	}
++	return data
++}
++
++func TestDownloadMiniReelMediaSplitsLargeRangeResponse(t *testing.T) {
++	payload := parallelDownloadPayload()
++	var full, chunked atomic.Int64
++	var badIfRange atomic.Int64
++	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Accept-Ranges", "bytes")
++		w.Header().Set("ETag", `"v1"`)
++		w.Header().Set("Content-Type", "video/mp4")
++		rng := r.Header.Get("Range")
++		if rng == "" {
++			full.Add(1)
++			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
++			_, _ = w.Write(payload)
++			return
++		}
++		if r.Header.Get("If-Range") != `"v1"` {
++			badIfRange.Add(1)
++		}
++		var start, end int
++		if _, err := fmt.Sscanf(rng, "bytes=%d-%d", &start, &end); err != nil || start < 0 || end < start || end >= len(payload) {
++			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
++			return
++		}
++		chunked.Add(1)
++		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
++		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
++		w.WriteHeader(http.StatusPartialContent)
++		_, _ = w.Write(payload[start : end+1])
++	}))
++	defer host.Close()
++	path := filepath.Join(t.TempDir(), "media.mp4")
++	if err := downloadMiniReelMedia(context.Background(), host.URL, path); err != nil {
++		t.Fatal(err)
++	}
++	got, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatalf("content mismatch: %d bytes", len(got))
++	}
++	if chunked.Load() < 8 {
++		t.Fatal("expected parallel chunk requests, got", chunked.Load())
++	}
++	if full.Load() != 1 {
++		t.Fatal("expected exactly one initial full request, got", full.Load())
++	}
++	if badIfRange.Load() != 0 {
++		t.Fatal("chunk requests must carry If-Range with the ETag")
++	}
++}
++
++func TestDownloadMiniReelMediaFallsBackWhenUpstreamIgnoresRange(t *testing.T) {
++	payload := parallelDownloadPayload()
++	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Accept-Ranges", "bytes")
++		w.Header().Set("ETag", `"v1"`)
++		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
++		_, _ = w.Write(payload) // 对 Range 请求也回 200 整段
++	}))
++	defer host.Close()
++	path := filepath.Join(t.TempDir(), "media.mp4")
++	if err := downloadMiniReelMedia(context.Background(), host.URL, path); err != nil {
++		t.Fatal(err)
++	}
++	got, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatalf("fallback content mismatch: %d bytes", len(got))
++	}
++}
++
++func TestDownloadMiniReelMediaKeepsSingleRequestForSmallOrUnknownLength(t *testing.T) {
++	payload := []byte(strings.Repeat("x", 1<<20)) // 1MB: 低于分块门槛
++	var requests atomic.Int64
++	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		w.Header().Set("Accept-Ranges", "bytes")
++		w.Header().Set("ETag", `"v1"`)
++		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
++		_, _ = w.Write(payload)
++	}))
++	defer host.Close()
++	path := filepath.Join(t.TempDir(), "small.mp4")
++	if err := downloadMiniReelMedia(context.Background(), host.URL, path); err != nil {
++		t.Fatal(err)
++	}
++	got, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(got) != len(payload) {
++		t.Fatal("short read", len(got))
++	}
++	if requests.Load() != 1 {
++		t.Fatal("small media must stay on the single-request path, requests =", requests.Load())
++	}
++}
++
++func TestDownloadMiniReelMediaChunkMismatchFallsBackToWholeFile(t *testing.T) {
++	payload := parallelDownloadPayload()
++	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Accept-Ranges", "bytes")
++		w.Header().Set("ETag", `"v1"`)
++		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
++		rng := r.Header.Get("Range")
++		if rng == "" {
++			_, _ = w.Write(payload)
++			return
++		}
++		// 回 206 但内容是错的(整段) → 客户端应判失配并回退
++		w.Header().Set("Content-Range", "bytes 0-0/1")
++		w.WriteHeader(http.StatusPartialContent)
++		_, _ = io.WriteString(w, "garbage")
++	}))
++	defer host.Close()
++	path := filepath.Join(t.TempDir(), "media.mp4")
++	if err := downloadMiniReelMedia(context.Background(), host.URL, path); err != nil {
++		t.Fatal(err)
++	}
++	got, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(got, payload) {
++		t.Fatalf("fallback content mismatch: %d bytes", len(got))
++	}
++}

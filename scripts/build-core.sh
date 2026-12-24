@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="88beb44541b91050bdf8b9f23200b415b4a19bc3"   # v0.2.196: 3ac9677(AI 搜剧匿名设备签名 c7c65de) + 云端历史保护/收藏元数据恢复 #138; 0003 已按新 cloud.go 重排
+PINNED_COMMIT="40ed848cfdd1c8343d19f9b6421b69ef7693d74f"   # v0.2.197: 88beb44(云端历史保护 #138) + 账号手动同步确认/排队 #141; 其余是上游自带 UI 样式
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"

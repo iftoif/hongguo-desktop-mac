@@ -1,0 +1,120 @@
+diff --git a/core/cmd/hongguotv/minireel.go b/core/cmd/hongguotv/minireel.go
+index 8c76f96..efb41c9 100644
+--- a/core/cmd/hongguotv/minireel.go
++++ b/core/cmd/hongguotv/minireel.go
+@@ -2108,7 +2108,7 @@ func downloadMiniReelMedia(ctx context.Context, target, path string) (err error)
+ 			_ = os.Remove(path)
+ 		}
+ 	}()
+-	client := &http.Client{Timeout: 90 * time.Second}
++	client := miniReelMediaClient(90 * time.Second) // fusion 0009: 媒体 CDN 只走 HTTP/1.1
+ 	n, err := downloadMiniReelInto(ctx, client, target, file)
+ 	if err != nil {
+ 		return err
+diff --git a/core/cmd/hongguotv/minireel_media_client.go b/core/cmd/hongguotv/minireel_media_client.go
+new file mode 100644
+index 0000000..0442377
+--- /dev/null
++++ b/core/cmd/hongguotv/minireel_media_client.go
+@@ -0,0 +1,25 @@
++package main
++
++import (
++	"crypto/tls"
++	"net/http"
++	"time"
++)
++
++// fusion 0009: 媒体 CDN 只走 HTTP/1.1。
++// 线上实测(12-24 13:31): 到 CDN 边缘的 HTTP/2 连接报 "protocol error: received DATA after END_STREAM",
++// 同一块重试 3 次都失败 → Range 响应在中途断掉(Content-Length 已发) → 网页端
++// "Response content shorter than Content-Length", 电视 WebView 收到残缺响应后自己反复重发 Range,
++// 一分钟内把 600/分钟的限流桶打满, 之后按下一集 /play 直接 429「超过限流」。
++// 分块 Range 请求本来就是独立短连接, 不需要 HTTP/2 多路复用; 媒体拉取统一用这个 HTTP/1.1 客户端,
++// API 客户端不动(风控可能看 ALPN 指纹)。
++var miniReelMediaTransport = func() http.RoundTripper {
++	t := http.DefaultTransport.(*http.Transport).Clone()
++	t.ForceAttemptHTTP2 = false
++	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{} // 关掉 h2
++	return t
++}()
++
++func miniReelMediaClient(timeout time.Duration) *http.Client {
++	return &http.Client{Transport: miniReelMediaTransport, Timeout: timeout}
++}
+diff --git a/core/cmd/hongguotv/minireel_media_client_test.go b/core/cmd/hongguotv/minireel_media_client_test.go
+new file mode 100644
+index 0000000..e455f91
+--- /dev/null
++++ b/core/cmd/hongguotv/minireel_media_client_test.go
+@@ -0,0 +1,57 @@
++package main
++
++import (
++	"context"
++	"crypto/tls"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++)
++
++// fusion 0009: 媒体 CDN 客户端必须协商 HTTP/1.1(边缘 h2 有 DATA after END_STREAM 的协议错误)。
++
++func TestMiniReelMediaClientForcesHTTP11(t *testing.T) {
++	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Length", "4")
++		_, _ = io.WriteString(w, "abcd")
++	}))
++	srv.EnableHTTP2 = true
++	srv.StartTLS()
++	defer srv.Close()
++
++	transport := miniReelMediaTransport.(*http.Transport)
++	saved := transport.TLSClientConfig
++	transport.TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
++	defer func() { transport.TLSClientConfig = saved }()
++
++	// 对照组: 默认客户端会协商 h2, 证明测试服务器确实开了 HTTP/2
++	if resp, err := srv.Client().Get(srv.URL); err != nil || resp.ProtoMajor != 2 {
++		t.Fatalf("test server should negotiate h2 with the default client, got err=%v proto=%v", err, resp.Proto)
++	} else {
++		resp.Body.Close()
++	}
++
++	resp, err := miniReelMediaClient(5 * time.Second).Get(srv.URL)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer resp.Body.Close()
++	if resp.ProtoMajor != 1 {
++		t.Fatalf("media client negotiated %s, want HTTP/1.1", resp.Proto)
++	}
++	if resp.TLS != nil && resp.TLS.NegotiatedProtocol != "" {
++		t.Fatalf("media client negotiated ALPN %q, want none", resp.TLS.NegotiatedProtocol)
++	}
++
++	// Range 拉取路径用的是同一个客户端
++	rresp, err := miniReelDoRangeWithTimeout(context.Background(), srv.URL, 1, 2, "", 5*time.Second)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rresp.Body.Close()
++	if rresp.ProtoMajor != 1 {
++		t.Fatalf("range fetch negotiated %s, want HTTP/1.1", rresp.Proto)
++	}
++}
+diff --git a/core/cmd/hongguotv/minireel_range.go b/core/cmd/hongguotv/minireel_range.go
+index 0144dd7..16707f9 100644
+--- a/core/cmd/hongguotv/minireel_range.go
++++ b/core/cmd/hongguotv/minireel_range.go
+@@ -331,7 +331,7 @@ func miniReelDoRangeWithTimeout(ctx context.Context, target string, start, end i
+ 	if etag != "" {
+ 		req.Header.Set("If-Range", etag)
+ 	}
+-	return (&http.Client{Timeout: timeout}).Do(req)
++	return miniReelMediaClient(timeout).Do(req) // fusion 0009: 媒体 CDN 只走 HTTP/1.1
+ }
+ 
+ func validMiniReelRangeETag(etag string) bool {

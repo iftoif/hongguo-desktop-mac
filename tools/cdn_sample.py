@@ -8,7 +8,7 @@
 
 只读: 不改核心/服务状态, 只多缓存一集(和用户点开一集等价)。48 小时后自动停(改状态文件里的 start 可重开)。
 """
-import json, os, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+import json, os, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
 CORE = os.environ.get("HONGGUO_CORE_URL", "http://127.0.0.1:8797")
@@ -120,7 +120,16 @@ def main():
     watch = PeerWatch()
     watch.start()
     t0 = time.time()
-    pi = json.load(get(f"/api/v1/play/info?series_id={sid}&vid={vid}&quality=1080P&fallback=1", timeout=900))["data"]
+    try:
+        pi = json.load(get(f"/api/v1/play/info?series_id={sid}&vid={vid}&quality=1080P&fallback=1", timeout=900))["data"]
+    except urllib.error.HTTPError as e:
+        # 核心解析失败(如 VIDEO_MODEL_EMPTY → 502): 也记一条, 看时段分布; 不算采样成功
+        rec = {"ts": datetime.now().isoformat(timespec="seconds"), "title": title, "sid": sid, "vid": vid,
+               "error": f"HTTP {e.code} {e.read()[:120].decode('utf-8', 'ignore')}"}
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        print(json.dumps(rec, ensure_ascii=False))
+        return 1
     t_pi = time.time() - t0
     t1 = time.time()
     r = get(pi["path"], {"Range": "bytes=0-1023"}, timeout=120)

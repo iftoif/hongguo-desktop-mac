@@ -10,6 +10,7 @@ Range 媒体服务、账号(短信/扫码)、云端历史/收藏同步、弹幕/
 本模块只做协议翻译 + 轻量 TTL 缓存, 不碰红果接口。
 """
 import json
+import logging
 import os
 import re
 import threading
@@ -640,13 +641,53 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
             resp_headers.pop("Content-Length", None)   # 416 不带正文, 不能留 Content-Length
         return Response(status_code=r.status_code, headers=resp_headers)
 
+    _declared = _int(resp_headers.get("Content-Length"), 0)
+    _etag = (r.headers.get("ETag") or "").strip()
+    _cr = re.fullmatch(r"\s*bytes\s+(\d+)-(\d+)/(\d+)", r.headers.get("Content-Range") or "")
+    _start = int(_cr.group(1)) if _cr else 0
+    _total = int(_cr.group(3)) if _cr else (_declared or 0)
+    _log = logging.getLogger("uvicorn.error")
+
     def body():
+        # 核心的 Range 响应可能在中途断掉(上游分块拉取失败后它直接 return)。残缺响应会让电视 WebView
+        # 自己反复重发 Range, 12-24 就是这样把 600/分钟的限流桶打满、之后按下一集直接 429。
+        # 所以这里不把残缺发给客户端, 而是自己向核心续拉剩余字节接着发, 最多续 3 次, 客户端无感。
+        nonlocal r
+        sent, repairs = 0, 0
         try:
-            for chunk in r.iter_content(256 * 1024):
-                if chunk:
-                    yield chunk
-        except requests.RequestException:
-            return
+            while True:
+                broke = None
+                try:
+                    for chunk in r.iter_content(256 * 1024):
+                        if chunk:
+                            sent += len(chunk)
+                            yield chunk
+                except requests.RequestException as e:
+                    broke = type(e).__name__
+                if not _declared or sent >= _declared:
+                    if broke:
+                        _log.warning("/stream 上游收尾中断: vid=%s 已发 %d/%d 字节 (%s)", vid, sent, _declared, broke)
+                    return
+                if repairs >= 3 or not _total or _start + sent >= _total:
+                    _log.warning("/stream 上游截断且无法续拉: vid=%s 已发 %d/%d 字节 (%s)", vid, sent, _declared, broke or "eof")
+                    return
+                repairs += 1
+                _log.warning("/stream 上游中断, 第 %d 次续拉: vid=%s 已发 %d/%d 字节 (%s)", repairs, vid, sent, _declared, broke or "eof")
+                time.sleep(0.3 * repairs)
+                r.close()
+                hdr = {k: v for k, v in headers.items() if k.lower() not in ("range", "if-range")}
+                hdr["Range"] = f"bytes={_start + sent}-{_start + _declared - 1}"
+                if _etag:
+                    hdr["If-Range"] = _etag
+                try:
+                    r2 = _open_media(info["path"], hdr)
+                except CoreError as e:
+                    _log.warning("/stream 续拉失败: vid=%s %s", vid, e)
+                    return
+                r = r2
+                if r2.status_code != 206:
+                    _log.warning("/stream 续拉返回 %d, 放弃: vid=%s", r2.status_code, vid)
+                    return
         finally:
             r.close()
 

@@ -15,7 +15,7 @@
   GET /stream?series_id=xxx&ep=1          ★服务端【纯离线解密】后串流, 客户端拿到可播mp4
   GET /stream?vid=xxx&quality=1080p       也可直接按 vid + 清晰度; 支持 Range 拖动; <video>用?api_key=
 """
-import re, os, io, time, threading, sys
+import re, os, io, time, threading, sys, logging
 from fastapi import FastAPI, HTTPException, Query, Depends, Request, Body
 from fastapi.responses import StreamingResponse, JSONResponse, Response, FileResponse
 import requests, urllib3
@@ -164,8 +164,21 @@ if not ADMIN_TOKEN:
     ADMIN_TOKEN = _sec.token_hex(32)
     print("[server] 使用进程内临时管理口令；口令不输出、不持久化。")
 RATE_PER_MIN = int(os.environ.get("RATE_PER_MIN", "600"))   # 与服务器一致: 一集播放含多次 Range 请求, 120/分钟会误伤本地单人使用
+MEDIA_RATE_PER_MIN = int(os.environ.get("MEDIA_RATE_PER_MIN", "3000"))  # /stream、HLS 分片单独的桶(不动上游身份预算)
 _rl = {}
 _rl_lock = threading.Lock()
+_rl_logged = {}          # 限流日志节流: 每个(客户端,桶) 10 秒只记一条, 风暴时刷屏没意义
+_log = logging.getLogger("uvicorn.error")
+
+
+def _note_rate_limited(key, kind, limit, path):
+    """被 429 时记一条警告(含桶内已满的请求数), 否则日志里完全看不到风暴。"""
+    now = time.time()
+    with _rl_lock:
+        if now - _rl_logged.get((key, kind), 0) < 10:
+            return
+        _rl_logged[(key, kind)] = now
+    _log.warning("429 限流: key=%s 桶=%s 上限=%d/分钟 path=%s", key, kind, limit, path)
 
 # 免鉴权路径: 首页/网页/封面图/文档/管理页(管理页自己用 ADMIN_TOKEN 校验)
 # 本地维护: 去掉 /docs、/openapi.json、/redoc ——
@@ -213,8 +226,11 @@ async def auth_mw(request: Request, call_next):
             _bucket = _rl.setdefault(("hq_exempt", path), [])
             while _bucket and _bucket[0] < _now - 60:
                 _bucket.pop(0)
-            if len(_bucket) >= 120:
-                return JSONResponse({"detail": "超过限流 120/分钟"}, status_code=429)
+            # /img 是全站封面入口且所有客户端共用一个桶: 120/分钟翻两页首页就打满(封面全挂), 放宽到 600
+            _exempt_limit = 600 if path == "/img" else 120
+            if len(_bucket) >= _exempt_limit:
+                _note_rate_limited("hq_exempt", path, _exempt_limit, path)
+                return JSONResponse({"detail": f"超过限流 {_exempt_limit}/分钟"}, status_code=429)
             _bucket.append(_now)
     else:
         key = request.headers.get("x-api-key") or request.query_params.get("api_key") or ""
@@ -260,12 +276,19 @@ async def auth_mw(request: Request, call_next):
             key = "__loopback__"               # 限流桶用的标签
         now = time.time()
         with _rl_lock:
-            desktop_segments = path.startswith("/desktop/hls/")
-            limit = 600 if desktop_segments else RATE_PER_MIN
-            bucket = _rl.setdefault((key, desktop_segments), [])
+            # 媒体分段(/stream 的 Range、HLS 分片)单独一个桶: 一次拖动进度条电视 WebView 会连发几十个
+            # Range, 残缺响应时它自己还会重试; 12-24 实测把 600/分钟的 API 桶打满后, 按下一集的
+            # /play 直接 429「超过限流」。媒体请求打到核心的只有已解析好的媒体路径(不花身份预算),
+            # API 桶(play/episodes/feed/search, 动上游身份)保持 RATE_PER_MIN 不变。
+            if path.startswith("/stream") or path.startswith("/desktop/hls/"):
+                kind, limit = "media", MEDIA_RATE_PER_MIN
+            else:
+                kind, limit = "api", RATE_PER_MIN
+            bucket = _rl.setdefault((key, kind), [])
             while bucket and bucket[0] < now - 60:
                 bucket.pop(0)
             if len(bucket) >= limit:
+                _note_rate_limited(key, kind, limit, path)
                 return JSONResponse({"detail": f"超过限流 {limit}/分钟"}, status_code=429)
             bucket.append(now)
         _stats["requests"] += 1

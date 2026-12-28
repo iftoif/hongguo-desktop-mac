@@ -83,6 +83,19 @@ do_restart() {
   fi
 }
 
+# ---- web 假死检测(12-27 16:31 一条流断掉后 web 线程池耗尽, 挂到 12-28 手动重启才发现): /feed 10s 内不回 200 → 重启 web ----
+WEB_PORT=${WEB_PORT:-8787}
+web_ok() { [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/feed?channel=recommend" 2>/dev/null)" = "200" ]; }
+if ! web_ok; then
+  if streaming; then log web_slow "web /feed 超时" "有流量, 不动"; exit 0; fi
+  if [ "$DRY_RUN" = 1 ]; then log would_restart_web "web /feed 超时" "(dry-run)"; exit 0; fi
+  if sudo -n systemctl restart hongguo-web 2>>"$LOG"; then
+    sleep 3; web_ok && log web_restarted "/feed 超时" "after=ok" || log web_restart_failed "/feed 超时" "after=fail"
+  else
+    log restart_error web "systemctl restart hongguo-web 失败"
+  fi
+fi
+
 # ---- 主流程 ----
 probe $CORE_PORT
 if healthy $P_ALIVE $P_DETAIL $P_PLAY; then

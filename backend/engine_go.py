@@ -9,16 +9,30 @@ Go 核心负责: 设备注册、playback-v5 签名(纯 Go + goja 跑 resolver-js
 Range 媒体服务、账号(短信/扫码)、云端历史/收藏同步、弹幕/评论。
 本模块只做协议翻译 + 轻量 TTL 缓存, 不碰红果接口。
 """
+import asyncio
 import json
 import logging
 import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlparse
 
 import requests
+
+# /stream 专用线程池(见 stream_response.abody 的注释): 与 anyio 默认线程池隔离, 媒体流卡住不会拖死 /feed /play。
+_STREAM_POOL = ThreadPoolExecutor(max_workers=64, thread_name_prefix="hg-stream")
+_STREAM_END = object()
+
+
+def _next(it):
+    """executor 里不能让 StopIteration 抛回 Future(Py3.12+ 变 RuntimeError), 结束转成哨兵。"""
+    try:
+        return next(it)
+    except StopIteration:
+        return _STREAM_END
 
 ENGINE = "go"
 SIGN_SERVERS = []                  # Go 引擎不需要外部签名服务(签名在核心内)
@@ -691,7 +705,25 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
         finally:
             r.close()
 
-    return StreamingResponse(body(), status_code=r.status_code, headers=resp_headers)
+    async def abody():
+        # 流媒体体不进 anyio 的默认线程池(40 个): 否则电视残缺重试/核心慢的时候, 40 个线程全卡在
+        # iter_content 的 600s 读超时上, /feed /play 这些同步端点也排不到线程 → 整个 web 假死
+        # (12-27 16:31 一条流断掉后就这样挂到 12-28 13:52 手动重启, 期间 smoke/看门狗都没能救)。
+        # 专用线程池隔离: 流再怎么卡也只堵住流自己。
+        # 注意 StopIteration 不能从 executor 里抛回来(Python 3.12+ 会变成 RuntimeError "StopIteration
+        # interacts badly with generators"), 所以 _next 把结束转成哨兵。
+        loop = asyncio.get_running_loop()
+        it = body()
+        try:
+            while True:
+                chunk = await loop.run_in_executor(_STREAM_POOL, _next, it)
+                if chunk is _STREAM_END:
+                    return
+                yield chunk
+        finally:
+            await loop.run_in_executor(_STREAM_POOL, it.close)
+
+    return StreamingResponse(abody(), status_code=r.status_code, headers=resp_headers)
 
 
 # ---------------------------------------------------------------- 弹幕 / 评论 / 相关

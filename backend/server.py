@@ -1094,6 +1094,14 @@ def _hq_prune_poster_cache(keep_files=400, max_age_days=14):
 
 # ---- 本地维护: 启动时清掉「其它清理函数碰不到的」残留 ----
 # 放在文件末尾，因为上面两个函数定义在 CLEANUP_BLOCK（也在这里）。
+@app.on_event("startup")
+async def _hq_raise_threadpool():
+    # 默认线程池只有 40 个令牌, 同步端点(/feed /play /episodes /img…)全靠它; 放宽到 64。
+    # 媒体流已改走 engine_go._STREAM_POOL 专用池, 不再和它们抢。
+    import anyio
+    anyio.to_thread.current_default_thread_limiter().total_tokens = int(os.environ.get("HONGGUO_THREADPOOL", "64"))
+
+
 def _hq_startup_cache_sweep():
     try:
         n_partial = _hq_sweep_partial()

@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="8c269c203283282fd194cd11cc0497d4b9de9870"   # v0.2.207: 79338a2(账号昵称/头像刷新 #144) + 媒体资源内存预算/自动清晰度优先1080p/新文件解密路径 + 云端进度回读确认; 其余为上游自带 UI/Android 壳
+PINNED_COMMIT="d739ea409ef3aa7d7d811599e685e7162cee5d8e"   # v0.2.209: 8c269c2(媒体内存预算/1080p) + 多本地账号档案/追剧协议+回读确认/首页推荐多样化/媒体缓存管理; 其余为上游 UI/Android/webOS 壳; 0001 已重排
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"

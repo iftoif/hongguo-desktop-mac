@@ -25,6 +25,7 @@ import requests
 # /stream 专用线程池(见 stream_response.abody 的注释): 与 anyio 默认线程池隔离, 媒体流卡住不会拖死 /feed /play。
 _STREAM_POOL = ThreadPoolExecutor(max_workers=64, thread_name_prefix="hg-stream")
 _STREAM_END = object()
+_log = logging.getLogger("uvicorn.error")
 
 
 def _next(it):
@@ -535,6 +536,32 @@ def play_path(series_id, vid, quality="best", mode=None):
     return play_info(series_id, vid, quality, mode)["path"]
 
 
+_full_prefetch_done = set()
+
+
+def _prefetch_full(series_id, vid, quality):
+    """range 模式下, 开播时后台让核心按 full 把整集下到本地缓存: 之后电视拖动/续拉的 Range 都从磁盘切,
+    不再碰 CDN 的实时连接(晚高峰它老是中途断, 12-30 晚 4 次放到一半卡住)。每个 (vid, 清晰度) 只触发一次。"""
+    key = (str(vid), _quality(quality))
+    with _cache_lock:
+        if key in _full_prefetch_done:
+            return
+        _full_prefetch_done.add(key)
+        if len(_full_prefetch_done) > 500:
+            for k in list(_full_prefetch_done)[:200]:
+                _full_prefetch_done.discard(k)
+
+    def _run():
+        try:
+            t = time.time()
+            play_info(series_id, vid, quality, mode="full")
+            _log.info("/stream 后台整集预取完成: vid=%s %.1fs", vid, time.time() - t)
+        except Exception as e:
+            _log.warning("/stream 后台整集预取失败: vid=%s %s", vid, e)
+
+    threading.Thread(target=_run, daemon=True, name="hg-prefetch").start()
+
+
 def media_url(path):
     return CORE_URL + path if str(path).startswith("/") else path
 
@@ -642,6 +669,8 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
         finally:
             r.close()
         raise CoreError(f"核心媒体 {r.status_code}: {body.decode('utf-8', 'ignore')}")
+    if (STREAM_MODE or "full").lower() == "range" and r.status_code in (200, 206):
+        _prefetch_full(series_id, vid, quality)      # 后台把整集下到本地缓存, 之后 Range 从磁盘切
     resp_headers = {k: v for k, v in r.headers.items() if k.lower() in _PASSTHROUGH_RESP}
     resp_headers.setdefault("Content-Type", "video/mp4")
     resp_headers.setdefault("Accept-Ranges", "bytes")
@@ -671,13 +700,16 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
         try:
             while True:
                 broke = None
-                try:
-                    for chunk in r.iter_content(256 * 1024):
-                        if chunk:
-                            sent += len(chunk)
-                            yield chunk
-                except requests.RequestException as e:
-                    broke = type(e).__name__
+                if r is None:                      # 上一轮续拉失败已 close: 不读, 直接再续
+                    broke = "retry"
+                else:
+                    try:
+                        for chunk in r.iter_content(256 * 1024):
+                            if chunk:
+                                sent += len(chunk)
+                                yield chunk
+                    except requests.RequestException as e:
+                        broke = type(e).__name__
                 if not _declared or sent >= _declared:
                     if broke:
                         _log.warning("/stream 上游收尾中断: vid=%s 已发 %d/%d 字节 (%s)", vid, sent, _declared, broke)
@@ -688,22 +720,70 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
                 repairs += 1
                 _log.warning("/stream 上游中断, 第 %d 次续拉: vid=%s 已发 %d/%d 字节 (%s)", repairs, vid, sent, _declared, broke or "eof")
                 time.sleep(0.3 * repairs)
-                r.close()
-                hdr = {k: v for k, v in headers.items() if k.lower() not in ("range", "if-range")}
-                hdr["Range"] = f"bytes={_start + sent}-{_start + _declared - 1}"
-                if _etag:
-                    hdr["If-Range"] = _etag
+                if r is not None:
+                    r.close()
+                    r = None
+                # 续拉前让核心按 full 模式重备这一集: full = 并行分块整集下载(晚高峰也 0.5–2s), 下完 Range 就从
+                # 本地缓存切, 不再碰刚断掉的那条 CDN 连接。12-30 晚 4 次都是续拉直接 502 后放弃 → 电视卡在一半。
+                path_now = info["path"]
                 try:
-                    r2 = _open_media(info["path"], hdr)
+                    with _cache_lock:
+                        for k in [k for k in list(_cache) if isinstance(k, tuple) and k and k[0] == "play" and k[1] == vid]:
+                            _cache.pop(k, None)
+                    path_now = play_info(series_id, vid, quality, mode="full")["path"]
+                except CoreError as e:
+                    _log.warning("/stream 重备(full)失败, 用原路径续拉: vid=%s %s", vid, e)
+                hdr = {k: v for k, v in headers.items() if k.lower() not in ("range", "if-range")}
+                want_start, want_end = _start + sent, _start + _declared - 1
+                hdr["Range"] = f"bytes={want_start}-{want_end}"
+                # 不带 If-Range: range 模式(CDN 实时)与 full 模式(本地缓存)的 ETag 不同, 带了核心会回 200 整段;
+                # 同一 vid/清晰度是同一个文件, 用总长一致来保证拼接正确。
+                try:
+                    r2 = _open_media(path_now, hdr)
                 except CoreError as e:
                     _log.warning("/stream 续拉失败: vid=%s %s", vid, e)
                     return
-                r = r2
+                if r2.status_code == 200 and _int(r2.headers.get("Content-Length"), 0) == _total and _total:
+                    # 核心没按 Range 切(或 If-Range 语义回整段): 整段里跳过已发的字节, 剩下的就是续拉内容
+                    _log.info("/stream 续拉拿到 200 整段, 跳过前 %d 字节继续: vid=%s (第 %d 次)", want_start, vid, repairs)
+                    skip = want_start
+                    leftover = b""
+                    try:
+                        for chunk in r2.iter_content(1024 * 1024):
+                            if skip >= len(chunk):
+                                skip -= len(chunk)
+                                continue
+                            leftover = chunk[skip:]          # 最后一块多出来的部分就是续拉内容
+                            skip = 0
+                            break
+                    except requests.RequestException:
+                        r2.close()
+                        if repairs >= 3:
+                            return
+                        continue
+                    if skip != 0:
+                        r2.close()
+                        return
+                    r = r2
+                    if leftover:
+                        sent += len(leftover)
+                        yield leftover
+                    continue
                 if r2.status_code != 206:
-                    _log.warning("/stream 续拉返回 %d, 放弃: vid=%s", r2.status_code, vid)
+                    _log.warning("/stream 续拉返回 %d: vid=%s (第 %d 次)", r2.status_code, vid, repairs)
+                    r2.close()
+                    if repairs >= 3:
+                        return
+                    continue
+                cr2 = re.fullmatch(r"\s*bytes\s+(\d+)-(\d+)/(\d+)", r2.headers.get("Content-Range") or "")
+                if not cr2 or int(cr2.group(1)) != want_start or int(cr2.group(3)) != _total:
+                    _log.warning("/stream 续拉 Content-Range 不一致, 放弃: vid=%s %s", vid, r2.headers.get("Content-Range"))
+                    r2.close()
                     return
+                r = r2
         finally:
-            r.close()
+            if r is not None:
+                r.close()
 
     async def abody():
         # 流媒体体不进 anyio 的默认线程池(40 个): 否则电视残缺重试/核心慢的时候, 40 个线程全卡在

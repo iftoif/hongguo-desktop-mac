@@ -537,6 +537,20 @@ def play_path(series_id, vid, quality="best", mode=None):
 
 
 _full_prefetch_done = set()
+_range_broken = {}                    # vid → 直到何时走 full: 核心 range 源断过一次就粘死(秒回 502), 见 stream_response
+
+
+def _prefer_full(vid):
+    return _range_broken.get(str(vid), 0) > time.time()
+
+
+def _mark_range_broken(vid, why):
+    _range_broken[str(vid)] = time.time() + 1800
+    if len(_range_broken) > 500:
+        now = time.time()
+        for k in [k for k, v in _range_broken.items() if v <= now][:200]:
+            _range_broken.pop(k, None)
+    _log.warning("/stream range 源不可用(%s), 这集 30 分钟内改走 full: vid=%s", why, vid)
 
 
 def _prefetch_full(series_id, vid, quality):
@@ -652,14 +666,24 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
     vid = str(vid)
     if not re.fullmatch(r"[0-9]{8,24}", vid):
         raise CoreError("Invalid media id")
-    info = play_info(series_id, vid, quality)
+    info = play_info(series_id, vid, quality, mode="full" if _prefer_full(vid) else None)
     r = _open_media(info["path"], headers)
     if r.status_code == 404:
         r.close()
         with _cache_lock:
             for k in [k for k in _cache if isinstance(k, tuple) and k and k[0] == "play" and k[1] == vid]:
                 _cache.pop(k, None)
-        info = play_info(series_id, vid, quality)
+        info = play_info(series_id, vid, quality, mode="full" if _prefer_full(vid) else None)
+        r = _open_media(info["path"], headers)
+    if r.status_code >= 500 and (STREAM_MODE or "full").lower() == "range" and not _prefer_full(vid):
+        # 核心 range 源一断就"粘死": 该 range 路径之后秒回 502(12-30 20:10 实测 3 次 502/0.05s), 直到核心重启。
+        # 这集接下来半小时改走 full(本地缓存, 3GB/s), 否则电视每次拖动/再要一段都吃 502 → 又卡。
+        r.close()
+        _mark_range_broken(vid, f"HTTP {r.status_code}")
+        with _cache_lock:
+            for k in [k for k in _cache if isinstance(k, tuple) and k and k[0] == "play" and k[1] == vid]:
+                _cache.pop(k, None)
+        info = play_info(series_id, vid, quality, mode="full")
         r = _open_media(info["path"], headers)
     if r.status_code >= 400 and r.status_code != 416:
         try:                                # 流式响应: 只读前 200 字节; 核心半路断开也算不可达(502), 并且一定要 close
@@ -719,6 +743,8 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
                     return
                 repairs += 1
                 _log.warning("/stream 上游中断, 第 %d 次续拉: vid=%s 已发 %d/%d 字节 (%s)", repairs, vid, sent, _declared, broke or "eof")
+                if repairs == 1 and (STREAM_MODE or "full").lower() == "range" and not _prefer_full(vid):
+                    _mark_range_broken(vid, broke or "eof")     # 这集的 range 源断了, 后面的请求直接走 full
                 time.sleep(0.3 * repairs)
                 if r is not None:
                     r.close()
@@ -780,6 +806,7 @@ def stream_response(series_id=None, ep="1", vid=None, quality="best", request_he
                     _log.warning("/stream 续拉 Content-Range 不一致, 放弃: vid=%s %s", vid, r2.headers.get("Content-Range"))
                     r2.close()
                     return
+                _log.info("/stream 续拉成功: vid=%s 从第 %d 字节接上 (第 %d 次, %s)", vid, want_start, repairs, path_now[-28:])
                 r = r2
         finally:
             if r is not None:

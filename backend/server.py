@@ -1100,6 +1100,15 @@ async def _hq_raise_threadpool():
     # 媒体流已改走 engine_go._STREAM_POOL 专用池, 不再和它们抢。
     import anyio
     anyio.to_thread.current_default_thread_limiter().total_tokens = int(os.environ.get("HONGGUO_THREADPOOL", "64"))
+    # /stream 的续拉成功/后台预取完成记在 INFO。start_mac.py 用 log_config=None 起 uvicorn, uvicorn.error 没有自己
+    # 的 handler, 只靠 root 的"最后兜底"(WARNING+)输出 → INFO 全丢, 排查时只看得到一半链条(12-30 就因此误判续拉卡住)。
+    _lg = logging.getLogger("uvicorn.error")
+    _lg.setLevel(logging.INFO)
+    if not _lg.handlers:
+        logging.basicConfig(level=logging.WARNING, format="%(message)s")
+        _h = logging.StreamHandler()
+        _h.setFormatter(logging.Formatter("%(message)s"))
+        _lg.addHandler(_h)
 
 
 def _hq_startup_cache_sweep():

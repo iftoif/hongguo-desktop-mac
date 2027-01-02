@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_COMMIT="b899baa2f4b31bb5cacaf1be621746c2cb75e251"   # v0.2.218: 服务端 range 路径加 4MiB 前台窗口/短写校验/range_owner(3db1015 等), 手动清晰度回退修复 #398; 其余为上游自带 UI/Android/webOS/桌面壳
+PINNED_COMMIT="97c3c584cb9745acb9cfea61bcbe7c051a87a054"   # v0.2.221: 服务端 Go 代码与 b899baa 完全相同(4 个提交全是上游自带网页的"从观看历史发现未看季"); 升它只为少一次以后的大重排
 UPSTREAM="https://github.com/aston314/hongguo-tv.git"
 
 OUT="$HERE/bin"
